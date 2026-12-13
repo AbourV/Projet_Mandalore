@@ -25,12 +25,16 @@ var WALK_SPEED = 6;
 var SPRINT_SPEED = 12;
 var LOOK_SENSITIVITY = 0.0022;
 var PITCH_LIMIT = Math.PI / 2 - 0.05;
-var GROUND_LIMIT = 290;
+var GROUND_LIMIT = 975;
 var SKY_COLOR = 0x5d6a76;
-var TERRAIN_SIZE = 600;
-var TERRAIN_SEGMENTS = 128;
-var ROCK_TEX_REPEAT = 26;
-var ROCK_COUNT = 90;
+var TERRAIN_SIZE = 2000;
+var TERRAIN_SEGMENTS = 426;
+var ROCK_TEX_REPEAT = 87;
+var ROCK_CLUSTER_COUNT = 80;
+var ROCK_CLUSTER_SIZE_MIN = 3;
+var ROCK_CLUSTER_SIZE_MAX = 9;
+var ROCK_SCATTER_COUNT = 320;
+var MONOLITH_COUNT = 24;
 var LAVA_RIVER_COUNT = 7;
 var LAVA_FLOW_SPEED = 0.05;
 var LAVA_PULSE_SPEED = 1.7;
@@ -38,9 +42,16 @@ var PLAYER_RADIUS = 0.55;
 var SEED = 1337;
 
 var FLAT_ZONES = [
-  { x: 0, z: -30, radius: 26, height: 2 },
-  { x: 70, z: 60, radius: 30, height: 4 },
-  { x: -85, z: 95, radius: 34, height: 3 }
+  { x: 0, z: -150, radius: 110, height: 3 },
+  { x: -550, z: 500, radius: 100, height: 28 },
+  { x: 233, z: 200, radius: 100, height: 4 }
+];
+
+var MASSIFS = [
+  { x: -580, z: 480, radius: 420, height: 110, freq: 0.0042, seed: 91.3 },
+  { x: 250, z: -650, radius: 430, height: 85, freq: 0.0036, seed: 311.7 },
+  { x: 680, z: -80, radius: 380, height: 95, freq: 0.0045, seed: 517.3 },
+  { x: -350, z: -520, radius: 330, height: 70, freq: 0.005, seed: 707.1 }
 ];
 
 var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — Échap : libérer la souris.';
@@ -110,7 +121,12 @@ function terrainHeight(x, z) {
   h += (fbm(x * 0.025 + 31.4, z * 0.025 + 87.2, 3) - 0.5) * 6;
   h += (fbm(x * 0.09 + 11.1, z * 0.09 + 53.7, 2) - 0.5) * 1.6;
   var r = Math.hypot(x, z);
-  h += ridgedFbm(x * 0.005 + 91.3, z * 0.005 + 45.8, 4) * 62 * smoothstep(140, 285, r);
+  h += ridgedFbm(x * 0.004 + 811.1, z * 0.004 + 245.8, 4) * 26 * smoothstep(TERRAIN_SIZE * 0.38, TERRAIN_SIZE * 0.475, r);
+  for (var m = 0; m < MASSIFS.length; m++) {
+    var massif = MASSIFS[m];
+    var dm = Math.hypot(x - massif.x, z - massif.z);
+    h += ridgedFbm(x * massif.freq + massif.seed, z * massif.freq + massif.seed * 1.7, 4) * massif.height * smoothstep(massif.radius, massif.radius * 0.15, dm);
+  }
   for (var i = 0; i < FLAT_ZONES.length; i++) {
     var zone = FLAT_ZONES[i];
     var d = Math.hypot(x - zone.x, z - zone.z);
@@ -167,9 +183,9 @@ function createRockTexture(renderer) {
   var canvas = document.createElement('canvas');
   canvas.width = canvas.height = 512;
   var ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#191310';
+  ctx.fillStyle = '#393028';
   ctx.fillRect(0, 0, 512, 512);
-  var palette = ['#120d0a', '#221a14', '#2a1d15', '#0e0a08', '#241b12', '#151009'];
+  var palette = ['#28211a', '#38302a', '#463b31', '#241d16', '#42372c', '#2e261e'];
   for (var i = 0; i < 9000; i++) {
     ctx.fillStyle = palette[Math.floor(rng() * palette.length)];
     ctx.beginPath();
@@ -178,7 +194,7 @@ function createRockTexture(renderer) {
   }
   ctx.globalAlpha = 0.07;
   for (i = 0; i < 40; i++) {
-    ctx.fillStyle = i % 2 ? '#3a2a1c' : '#0a0705';
+    ctx.fillStyle = i % 2 ? '#564639' : '#1c1510';
     ctx.beginPath();
     ctx.arc(rng() * 512, rng() * 512, 25 + rng() * 70, 0, Math.PI * 2);
     ctx.fill();
@@ -203,10 +219,14 @@ function createTerrain(renderer) {
     pos.setY(i, h);
     var patch = fbm(x * 0.02 + 503.7, z * 0.02 + 217.3, 2);
     var warmth = Math.max(0, patch - 0.55) * 2.2;
-    var shade = Math.min(1, Math.max(0, (h + 6) / 60));
-    colors[i * 3] = lerp(0.085, 0.19, warmth) + shade * 0.05;
-    colors[i * 3 + 1] = lerp(0.07, 0.12, warmth) + shade * 0.045;
-    colors[i * 3 + 2] = lerp(0.062, 0.085, warmth) + shade * 0.04;
+    var ashMask = smoothstep(0.52, 0.68, fbm(x * 0.006 + 911.7, z * 0.006 + 377.3, 2));
+    var shade = Math.min(1, Math.max(0, (h + 8) / 110));
+    var baseR = lerp(0.10, 0.24, warmth) + shade * 0.07;
+    var baseG = lerp(0.085, 0.17, warmth) + shade * 0.055;
+    var baseB = lerp(0.075, 0.13, warmth) + shade * 0.045;
+    colors[i * 3] = lerp(baseR, 0.36, ashMask * 0.85);
+    colors[i * 3 + 1] = lerp(baseG, 0.345, ashMask * 0.85);
+    colors[i * 3 + 2] = lerp(baseB, 0.325, ashMask * 0.85);
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
@@ -250,13 +270,13 @@ function createLavaRivers(renderer) {
   var rivers = [];
   for (var i = 0; i < LAVA_RIVER_COUNT; i++) {
     var angle = rng() * Math.PI * 2;
-    var dist = 60 + rng() * 170;
+    var dist = 200 + rng() * 580;
     var px = Math.cos(angle) * dist;
     var pz = Math.sin(angle) * dist;
     var dir = rng() * Math.PI * 2;
     var pts = [];
-    for (var s = 0; s < 48; s++) {
-      var blocked = Math.hypot(px, pz) > 283;
+    for (var s = 0; s < 96; s++) {
+      var blocked = Math.hypot(px, pz) > TERRAIN_SIZE * 0.47;
       for (var f = 0; f < FLAT_ZONES.length; f++) {
         if (Math.hypot(px - FLAT_ZONES[f].x, pz - FLAT_ZONES[f].z) < FLAT_ZONES[f].radius + 6) blocked = true;
       }
@@ -329,59 +349,163 @@ function createLavaAnimator(lavaRivers) {
   };
 }
 
-function createRocks(riverPoints) {
-  var rng = makeRng(90210);
+function createRockGeometry(seed, squash) {
   var geo = new THREE.IcosahedronGeometry(1, 1);
   var pos = geo.attributes.position;
+  var minY = Infinity, maxY = -Infinity;
   for (var i = 0; i < pos.count; i++) {
-    var k = 0.7 + hash3(pos.getX(i), pos.getY(i), pos.getZ(i)) * 0.6;
-    pos.setXYZ(i, pos.getX(i) * k, pos.getY(i) * k * 0.8, pos.getZ(i) * k);
+    var k = 0.7 + hash3(pos.getX(i) + seed, pos.getY(i) + seed, pos.getZ(i) + seed) * 0.6;
+    var vy = pos.getY(i) * k * squash;
+    pos.setXYZ(i, pos.getX(i) * k, vy, pos.getZ(i) * k);
+    if (vy < minY) minY = vy;
+    if (vy > maxY) maxY = vy;
   }
   geo.computeVertexNormals();
-  var mat = new THREE.MeshStandardMaterial({ color: 0x171310, roughness: 1, metalness: 0, flatShading: true });
-  var mesh = new THREE.InstancedMesh(geo, mat, ROCK_COUNT);
+  geo.minY = minY;
+  geo.maxY = maxY;
+  return geo;
+}
+
+function isBlockedSpot(x, z, riverPoints, margin) {
+  var r = Math.hypot(x, z);
+  if (r < TERRAIN_SIZE * 0.067 || r > TERRAIN_SIZE * 0.458) return true;
+  for (var f = 0; f < FLAT_ZONES.length; f++) {
+    if (Math.hypot(x - FLAT_ZONES[f].x, z - FLAT_ZONES[f].z) < FLAT_ZONES[f].radius + margin) return true;
+  }
+  for (var i = 0; i < riverPoints.length; i++) {
+    if (Math.hypot(x - riverPoints[i].x, z - riverPoints[i].z) < 5 + margin) return true;
+  }
+  return false;
+}
+
+function createRocks(riverPoints) {
+  var rng = makeRng(90210);
+  var geos = [
+    createRockGeometry(3.1, 0.8),
+    createRockGeometry(17.7, 0.62),
+    createRockGeometry(41.3, 0.95)
+  ];
+  var monolithGeo = createRockGeometry(77.7, 1.0);
+  var material = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, flatShading: true });
+  var variants = [[], [], []];
+  var monoliths = [];
   var colliders = [];
   var matrix = new THREE.Matrix4();
   var quat = new THREE.Quaternion();
   var euler = new THREE.Euler();
   var scale = new THREE.Vector3();
   var position = new THREE.Vector3();
-  var placed = 0;
-  var guard = 0;
-  while (placed < ROCK_COUNT && guard < ROCK_COUNT * 20) {
-    guard++;
-    var x = (rng() * 2 - 1) * 280;
-    var z = (rng() * 2 - 1) * 280;
-    var r = Math.hypot(x, z);
-    if (r < 40 || r > 275) continue;
-    var inFlat = false;
-    for (var f = 0; f < FLAT_ZONES.length; f++) {
-      if (Math.hypot(x - FLAT_ZONES[f].x, z - FLAT_ZONES[f].z) < FLAT_ZONES[f].radius + 5) inFlat = true;
-    }
-    if (inFlat) continue;
-    var onLava = false;
-    for (i = 0; i < riverPoints.length; i++) {
-      if (Math.hypot(x - riverPoints[i].x, z - riverPoints[i].z) < 5) { onLava = true; break; }
-    }
-    if (onLava) continue;
-    var s = 0.8 + rng() * 3.4;
-    scale.set(s * (0.7 + rng() * 0.8), s * (0.5 + rng() * 0.6), s * (0.7 + rng() * 0.8));
-    euler.set(rng() * 0.4 - 0.2, rng() * Math.PI * 2, rng() * 0.4 - 0.2);
+
+  function pushRock(geo, list, x, z, sx, sy, sz, tilt, cr, cg, cb, bury) {
+    euler.set((rng() - 0.5) * tilt, rng() * Math.PI * 2, (rng() - 0.5) * tilt);
     quat.setFromEuler(euler);
-    position.set(x, meshTop(x, z) + scale.y * 0.15, z);
+    scale.set(sx, sy, sz);
+    var span = (geo.maxY - geo.minY) * sy;
+    position.set(x, terrainHeight(x, z) - geo.minY * sy - span * bury, z);
     matrix.compose(position, quat, scale);
-    mesh.setMatrixAt(placed, matrix);
-    colliders.push({ x: x, z: z, r: Math.max(scale.x, scale.z) * 0.9 });
-    placed++;
+    list.push({ matrix: matrix.clone(), color: new THREE.Color(cr, cg, cb) });
+    colliders.push({ x: x, z: z, r: Math.max(sx, sz) * 0.85 });
   }
-  mesh.count = placed;
-  mesh.instanceMatrix.needsUpdate = true;
-  return { mesh: mesh, colliders: colliders };
+
+  var madeClusters = 0;
+  var guard = 0;
+  while (madeClusters < ROCK_CLUSTER_COUNT && guard < ROCK_CLUSTER_COUNT * 60) {
+    guard++;
+    var cx = (rng() * 2 - 1) * TERRAIN_SIZE * 0.45;
+    var cz = (rng() * 2 - 1) * TERRAIN_SIZE * 0.45;
+    if (isBlockedSpot(cx, cz, riverPoints, 14)) continue;
+    var tintR = 0.8 + rng() * 0.45;
+    var tintG = 0.8 + rng() * 0.45;
+    var tintB = 0.8 + rng() * 0.45;
+    var members = ROCK_CLUSTER_SIZE_MIN + Math.floor(rng() * (ROCK_CLUSTER_SIZE_MAX - ROCK_CLUSTER_SIZE_MIN + 1));
+    for (var m = 0; m < members; m++) {
+      var ang = rng() * Math.PI * 2;
+      var dist = m === 0 ? 0 : 2 + rng() * 10;
+      var x = cx + Math.cos(ang) * dist;
+      var z = cz + Math.sin(ang) * dist;
+      if (isBlockedSpot(x, z, riverPoints, 4)) continue;
+      var s = m === 0 ? 1.6 + rng() * 2.2 : 0.7 + rng() * 2.0;
+      var j = 0.85 + rng() * 0.35;
+      var cr = 0.165 * j * tintR;
+      var cg = 0.14 * j * tintG;
+      var cb = 0.12 * j * tintB;
+      if (rng() < 0.1) { cr = 0.26 * j; cg = 0.25 * j; cb = 0.24 * j; }
+      var gi = Math.floor(rng() * 3);
+      pushRock(geos[gi], variants[gi], x, z,
+        s * (0.7 + rng() * 0.8), s * (0.5 + rng() * 0.6), s * (0.7 + rng() * 0.8),
+        0.4, cr, cg, cb, 0.22 + rng() * 0.12);
+    }
+    madeClusters++;
+  }
+
+  var madeScatter = 0;
+  guard = 0;
+  while (madeScatter < ROCK_SCATTER_COUNT && guard < ROCK_SCATTER_COUNT * 20) {
+    guard++;
+    var sx2 = (rng() * 2 - 1) * TERRAIN_SIZE * 0.467;
+    var sz2 = (rng() * 2 - 1) * TERRAIN_SIZE * 0.467;
+    if (isBlockedSpot(sx2, sz2, riverPoints, 4)) continue;
+    var s2 = 0.8 + rng() * 3.4;
+    var j2 = 0.85 + rng() * 0.35;
+    var gi2 = Math.floor(rng() * 3);
+    pushRock(geos[gi2], variants[gi2], sx2, sz2,
+      s2 * (0.7 + rng() * 0.8), s2 * (0.5 + rng() * 0.6), s2 * (0.7 + rng() * 0.8),
+      0.4, 0.165 * j2, 0.14 * j2, 0.12 * j2, 0.22 + rng() * 0.12);
+    madeScatter++;
+  }
+
+  var madeMonoliths = 0;
+  guard = 0;
+  while (madeMonoliths < MONOLITH_COUNT && guard < MONOLITH_COUNT * 60) {
+    guard++;
+    var mx = (rng() * 2 - 1) * TERRAIN_SIZE * 0.44;
+    var mz = (rng() * 2 - 1) * TERRAIN_SIZE * 0.44;
+    if (isBlockedSpot(mx, mz, riverPoints, 10)) continue;
+    var h = 4 + rng() * 2;
+    var w = 2 + rng() * 1.6;
+    var jm = 0.85 + rng() * 0.35;
+    var monoBury = 0.1 + rng() * 0.08;
+    var monoSpan = (monolithGeo.maxY - monolithGeo.minY) * (h / 2);
+    euler.set((rng() - 0.5) * 0.12, rng() * Math.PI * 2, (rng() - 0.5) * 0.12);
+    quat.setFromEuler(euler);
+    scale.set(w, h / 2, w);
+    position.set(mx, terrainHeight(mx, mz) - monolithGeo.minY * (h / 2) - monoSpan * monoBury, mz);
+    matrix.compose(position, quat, scale);
+    monoliths.push({ matrix: matrix.clone(), color: new THREE.Color(0.2 * jm, 0.2 * jm, 0.21 * jm) });
+    colliders.push({ x: mx, z: mz, r: w * 1.1 });
+    madeMonoliths++;
+  }
+
+  var group = new THREE.Group();
+  var i2, mesh, list;
+  for (var v = 0; v < variants.length; v++) {
+    list = variants[v];
+    if (!list.length) continue;
+    mesh = new THREE.InstancedMesh(geos[v], material, list.length);
+    for (i2 = 0; i2 < list.length; i2++) {
+      mesh.setMatrixAt(i2, list[i2].matrix);
+      mesh.setColorAt(i2, list[i2].color);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    group.add(mesh);
+  }
+  if (monoliths.length) {
+    mesh = new THREE.InstancedMesh(monolithGeo, material, monoliths.length);
+    for (i2 = 0; i2 < monoliths.length; i2++) {
+      mesh.setMatrixAt(i2, monoliths[i2].matrix);
+      mesh.setColorAt(i2, monoliths[i2].color);
+    }
+    mesh.instanceMatrix.needsUpdate = true;
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    group.add(mesh);
+  }
+  return { group: group, colliders: colliders };
 }
 
 function createWorld(scene, renderer) {
   scene.background = new THREE.Color(SKY_COLOR);
-  scene.fog = new THREE.Fog(SKY_COLOR, 60, 340);
+  scene.fog = new THREE.FogExp2(SKY_COLOR, 0.0011);
   scene.add(new THREE.HemisphereLight(0x9fb2c8, 0x1a100a, 0.8));
   var sun = new THREE.DirectionalLight(0xcdd6e2, 1.15);
   sun.position.set(-70, 110, 40);
@@ -390,7 +514,7 @@ function createWorld(scene, renderer) {
   var lava = createLavaRivers(renderer);
   scene.add(lava.group);
   var rocks = createRocks(lava.points);
-  scene.add(rocks.mesh);
+  scene.add(rocks.group);
   return { lavaRivers: lava.rivers, rockColliders: rocks.colliders };
 }
 
@@ -402,7 +526,7 @@ function Player(camera, domElement, rockColliders) {
   this.isLocked = false;
   this.yaw = 0;
   this.pitch = 0;
-  this.position = new THREE.Vector3(5, terrainHeight(5, -20) + EYE_HEIGHT, -20);
+  this.position = new THREE.Vector3(17, terrainHeight(17, -67) + EYE_HEIGHT, -67);
   this.camera.rotation.order = 'YXZ';
 
   var self = this;
