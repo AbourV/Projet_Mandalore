@@ -29,6 +29,11 @@ var GROUND_LIMIT = 975;
 var SKY_ZENITH = 0x5d6a76;
 var SKY_HORIZON = 0xc9b7a3;
 var SKY_DOME_RADIUS = 1200;
+var SUN_AZIMUTH = -Math.PI / 2;
+var SUN_ELEVATION = 0.2;
+var SUN_DISK_SIZE = 140;
+var SUN_LIGHT_COLOR = 0xffc890;
+var SUN_LIGHT_INTENSITY = 1.25;
 var TERRAIN_SIZE = 2000;
 var TERRAIN_SEGMENTS = 426;
 var ROCK_TEX_REPEAT = 87;
@@ -36,6 +41,8 @@ var ROCK_CLUSTER_COUNT = 80;
 var ROCK_CLUSTER_SIZE_MIN = 3;
 var ROCK_CLUSTER_SIZE_MAX = 9;
 var ROCK_SCATTER_COUNT = 320;
+var PEBBLE_COUNT = 900;
+var PLATE_COUNT = 140;
 var MONOLITH_COUNT = 24;
 var LAVA_RIVER_COUNT = 7;
 var LAVA_FLOW_SPEED = 0.05;
@@ -44,15 +51,28 @@ var LAVA_CARVE_DEPTH = 2.2;
 var LAVA_CARVE_RADIUS = 10;
 var LAVA_CARVE_GRID = 385;
 var CARVE_CELL = TERRAIN_SIZE / (LAVA_CARVE_GRID - 1);
+var LAVA_MIN_SEPARATION = 34;
+var LAVA_START_SEPARATION = 140;
+var LAVA_HEAT_RADIUS = 22;
 var FUMAROLE_COUNT = 18;
 var SMOKE_PUFFS_PER_PLUME = 4;
 var SMOKE_RISE_HEIGHT = 24;
 var SMOKE_LIFETIME = 9;
 var PLAYER_RADIUS = 0.55;
 var SEED = 1337;
+// Colonie : installée sur la zone plate du spawn (centre 0,-150, hauteur 3),
+// préservée par la génération (ni lave, ni rochers, ni détails).
+var COLONY_CENTER_Z = -150;
+var COLONY_GROUND_Y = 3;
+var STREET_WIDTH = 8;
+// Aire de stationnement du speeder : dalle en périphérie est de la colonie.
+var SPEEDER_PAD = { x: 48, z: -215 };
 // Grille des profondeurs de creusement des lits de lave, remplie avant la
 // création du terrain et lue par terrainHeight ; null tant qu'elle n'existe pas.
 var lavaCarveGrid = null;
+// Grille de chaleur autour des coulées : pilote la teinte brûlée des vertex colors
+// du terrain. Remplie avec la grille de creusement, lue par createTerrain.
+var lavaHeatGrid = null;
 
 var FLAT_ZONES = [
   { x: 0, z: -150, radius: 110, height: 3 },
@@ -129,6 +149,19 @@ function smoothstep(edge0, edge1, x) {
 
 function lerp(a, b, t) { return a + (b - a) * t; }
 
+// Lit bilinéairement une grille régulière couvrant toute la carte (creusement des
+// lits, chaleur des berges) : même maillage et mêmes coordonnées pour toutes.
+function sampleLavaGrid(grid, x, z) {
+  var fx = (x + TERRAIN_SIZE / 2) / CARVE_CELL;
+  var fz = (z + TERRAIN_SIZE / 2) / CARVE_CELL;
+  var ix = Math.max(0, Math.min(LAVA_CARVE_GRID - 2, Math.floor(fx)));
+  var iz = Math.max(0, Math.min(LAVA_CARVE_GRID - 2, Math.floor(fz)));
+  var tx = Math.max(0, Math.min(1, fx - ix));
+  var tz = Math.max(0, Math.min(1, fz - iz));
+  var i00 = iz * LAVA_CARVE_GRID + ix;
+  return lerp(lerp(grid[i00], grid[i00 + 1], tx), lerp(grid[i00 + LAVA_CARVE_GRID], grid[i00 + LAVA_CARVE_GRID + 1], tx), tz);
+}
+
 function terrainHeight(x, z) {
   var h = (fbm(x * 0.006, z * 0.006, 4) - 0.5) * 16;
   h += (fbm(x * 0.025 + 31.4, z * 0.025 + 87.2, 3) - 0.5) * 6;
@@ -148,16 +181,7 @@ function terrainHeight(x, z) {
   // Creusement des lits de lave : la grille précalculée abaisse le sol sous les
   // rivières pour que la lave coule dans un canal, et non au-dessus du relief.
   if (lavaCarveGrid) {
-    var fx = (x + TERRAIN_SIZE / 2) / CARVE_CELL;
-    var fz = (z + TERRAIN_SIZE / 2) / CARVE_CELL;
-    var ix = Math.max(0, Math.min(LAVA_CARVE_GRID - 2, Math.floor(fx)));
-    var iz = Math.max(0, Math.min(LAVA_CARVE_GRID - 2, Math.floor(fz)));
-    var tx = Math.max(0, Math.min(1, fx - ix));
-    var tz = Math.max(0, Math.min(1, fz - iz));
-    var i00 = iz * LAVA_CARVE_GRID + ix;
-    var c00 = lavaCarveGrid[i00], c10 = lavaCarveGrid[i00 + 1];
-    var c01 = lavaCarveGrid[i00 + LAVA_CARVE_GRID], c11 = lavaCarveGrid[i00 + LAVA_CARVE_GRID + 1];
-    h -= lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), tz);
+    h -= sampleLavaGrid(lavaCarveGrid, x, z);
   }
   return h;
 }
@@ -219,6 +243,27 @@ function createSkyDome() {
   var dome = new THREE.Mesh(geometry, material);
   dome.renderOrder = -1;
   return dome;
+}
+
+// Crée le disque solaire : un sprite à dégradé radial (cœur blanc-brûlé, halo
+// chaud fondu dans le ciel) placé sur la voûte dans la direction du soleil. Il
+// est enfant du dôme : il suit la caméra et reste toujours hors de portée.
+function createSunDisk(direction) {
+  var canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  var ctx = canvas.getContext('2d');
+  var grad = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  grad.addColorStop(0, 'rgba(255,244,220,1)');
+  grad.addColorStop(0.25, 'rgba(255,214,150,0.95)');
+  grad.addColorStop(0.5, 'rgba(255,170,90,0.35)');
+  grad.addColorStop(1, 'rgba(255,140,60,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+  var material = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false, fog: false });
+  var sprite = new THREE.Sprite(material);
+  sprite.position.copy(direction).multiplyScalar(SKY_DOME_RADIUS * 0.93);
+  sprite.scale.set(SUN_DISK_SIZE, SUN_DISK_SIZE, 1);
+  return sprite;
 }
 
 function Engine(container) {
@@ -296,6 +341,14 @@ function createTerrain(renderer) {
     colors[i * 3] = lerp(baseR, 0.36, ashMask * 0.85);
     colors[i * 3 + 1] = lerp(baseG, 0.345, ashMask * 0.85);
     colors[i * 3 + 2] = lerp(baseB, 0.325, ashMask * 0.85);
+    // Sol brûlé près des coulées : les berges virent au rouge-basalte chauffé,
+    // d'autant plus marqué qu'on est proche de la lave (grille de chaleur).
+    if (lavaHeatGrid) {
+      var heat = sampleLavaGrid(lavaHeatGrid, x, z);
+      colors[i * 3] = lerp(colors[i * 3], 0.32, heat * 0.9);
+      colors[i * 3 + 1] = lerp(colors[i * 3 + 1], 0.11, heat * 0.9);
+      colors[i * 3 + 2] = lerp(colors[i * 3 + 2], 0.04, heat * 0.9);
+    }
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
@@ -305,61 +358,116 @@ function createTerrain(renderer) {
 
 // Génère les tracés des rivières de lave (points + sens d'écoulement) sans créer
 // de géométrie : les tracés doivent exister avant le terrain pour creuser les lits.
+// Chaque pas s'oriente vers la plus forte descente, tempéré par l'inertie du tracé
+// et un léger bruit : les rivières suivent les vallées, se méandrent sans boucler
+// et se tiennent à distance les unes des autres, pour éviter les amas de lave.
 function generateLavaPaths() {
   var rng = makeRng(424242);
+  var placed = [];
   var paths = [];
   for (var i = 0; i < LAVA_RIVER_COUNT; i++) {
-    var angle = rng() * Math.PI * 2;
-    var dist = 200 + rng() * 580;
-    var px = Math.cos(angle) * dist;
-    var pz = Math.sin(angle) * dist;
+    // Départ suffisamment éloigné des rivières déjà tracées et des zones plates.
+    var px = 0, pz = 0, ok = false;
+    for (var tries = 0; tries < 40 && !ok; tries++) {
+      var startAngle = rng() * Math.PI * 2;
+      var startDist = 200 + rng() * 580;
+      px = Math.cos(startAngle) * startDist;
+      pz = Math.sin(startAngle) * startDist;
+      ok = Math.hypot(px, pz) < TERRAIN_SIZE * 0.42;
+      for (var q = 0; q < placed.length && ok; q++) {
+        if (Math.hypot(px - placed[q].x, pz - placed[q].z) < LAVA_START_SEPARATION) ok = false;
+      }
+      for (var f = 0; f < FLAT_ZONES.length && ok; f++) {
+        if (Math.hypot(px - FLAT_ZONES[f].x, pz - FLAT_ZONES[f].z) < FLAT_ZONES[f].radius + LAVA_CARVE_RADIUS + 4) ok = false;
+      }
+    }
+    if (!ok) continue;
     var dir = rng() * Math.PI * 2;
+    var own = [];
     var pts = [];
     for (var s = 0; s < 96; s++) {
-      // Marge élargie autour des zones plates : le creusement (rayon 10 m) ne doit
-      // pas entamer leurs bordures.
+      // Interdictions : bord de carte, zones plates, autres rivières, boucles sur soi.
       var blocked = Math.hypot(px, pz) > TERRAIN_SIZE * 0.47;
-      for (var f = 0; f < FLAT_ZONES.length; f++) {
+      for (f = 0; f < FLAT_ZONES.length; f++) {
         if (Math.hypot(px - FLAT_ZONES[f].x, pz - FLAT_ZONES[f].z) < FLAT_ZONES[f].radius + LAVA_CARVE_RADIUS + 4) blocked = true;
+      }
+      // placed ne contient que les rivières déjà terminées : la rivière en cours se
+      // teste à part contre ses propres points, sinon elle s'auto-bloquerait après
+      // quelques pas (30 m, soit moins de cinq enjambées).
+      for (q = 0; q < placed.length && !blocked; q++) {
+        if (Math.hypot(px - placed[q].x, pz - placed[q].z) < LAVA_MIN_SEPARATION) blocked = true;
+      }
+      // Les 14 derniers points de sa propre rivière sont exclus du test : un pas de
+      // 7 m les frôle forcément ; ce sont les points anciens qui trahissent une boucle.
+      for (q = 0; q < own.length - 14 && !blocked; q++) {
+        if (Math.hypot(px - own[q].x, pz - own[q].z) < LAVA_MIN_SEPARATION * 0.8) blocked = true;
       }
       if (blocked) break;
       pts.push({ x: px, z: pz });
-      dir += (valueNoise(px * 0.024, pz * 0.024) - 0.5) * 2.4;
+      own.push(pts[s]);
+      // La lave descend la pente : le gradient local oriente le pas, dominé par
+      // l'inertie (0,8) avec un léger bruit de méandre, et un taux de virage plafonné
+      // (±0,2 rad par pas) qui interdit les spirales serrées dans les cuvettes.
+      var gxr = terrainHeight(px + 4, pz) - terrainHeight(px - 4, pz);
+      var gzr = terrainHeight(px, pz + 4) - terrainHeight(px, pz - 4);
+      var gl = Math.hypot(gxr, gzr) || 1;
+      var wob = (valueNoise(px * 0.01, pz * 0.01) - 0.5) * 0.5;
+      var cw = Math.cos(wob), sw = Math.sin(wob);
+      var tx = Math.cos(dir) * cw - Math.sin(dir) * sw;
+      var tz = Math.sin(dir) * cw + Math.cos(dir) * sw;
+      var bx = tx * 0.8 - (gxr / gl) * 0.2;
+      var bz = tz * 0.8 - (gzr / gl) * 0.2;
+      var bl = Math.hypot(bx, bz) || 1;
+      var targetDir = Math.atan2(bz / bl, bx / bl);
+      var turn = targetDir - dir;
+      while (turn > Math.PI) turn -= 2 * Math.PI;
+      while (turn < -Math.PI) turn += 2 * Math.PI;
+      dir += Math.max(-0.2, Math.min(0.2, turn));
       px += Math.cos(dir) * 7;
       pz += Math.sin(dir) * 7;
     }
     if (pts.length < 6) continue;
     var flowSign = terrainHeight(pts[pts.length - 1].x, pts[pts.length - 1].z) < terrainHeight(pts[0].x, pts[0].z) ? 1 : -1;
     paths.push({ pts: pts, flowSign: flowSign });
+    // Les points de cette rivière terminée contraindront les départs et tracés suivants.
+    for (q = 0; q < pts.length; q++) placed.push(pts[q]);
   }
   return paths;
 }
 
-// Rasterise les tracés de lave dans une grille de profondeurs : chaque point tampe
-// une cuvette lisse (fond plat, bords fondus) ; terrainHeight lira cette grille
-// pour creuser le lit sous chaque rivière avant de placer le moindre sommet.
+// Rasterise les tracés de lave dans deux grilles : les profondeurs de creusement
+// (lire par terrainHeight pour creuser les lits) et la chaleur des berges (lire par
+// createTerrain pour teinter le sol). Chaque point tampe une cuvette lisse et un
+// halo de chaleur plus large, tous deux fondus aux extrémités des tracés.
 function buildLavaCarveGrid(paths) {
   var n = LAVA_CARVE_GRID;
   var grid = new Float32Array(n * n);
+  var heat = new Float32Array(n * n);
   for (var p = 0; p < paths.length; p++) {
     var pts = paths[p].pts;
     for (var s = 0; s < pts.length; s++) {
+      // Fondus aux extrémités du tracé : le lit et la chaleur naissent et se perdent.
+      var fade = smoothstep(0, 5, s) * smoothstep(pts.length - 1, pts.length - 6, s);
       var cx = (pts[s].x + TERRAIN_SIZE / 2) / CARVE_CELL;
       var cz = (pts[s].z + TERRAIN_SIZE / 2) / CARVE_CELL;
-      var reach = LAVA_CARVE_RADIUS / CARVE_CELL;
+      var reach = LAVA_HEAT_RADIUS / CARVE_CELL;
       var x0 = Math.max(0, Math.floor(cx - reach)), x1 = Math.min(n - 1, Math.ceil(cx + reach));
       var z0 = Math.max(0, Math.floor(cz - reach)), z1 = Math.min(n - 1, Math.ceil(cz + reach));
       for (var gz = z0; gz <= z1; gz++) {
         for (var gx = x0; gx <= x1; gx++) {
           var d = Math.hypot((gx - cx) * CARVE_CELL, (gz - cz) * CARVE_CELL);
-          var depth = LAVA_CARVE_DEPTH * smoothstep(LAVA_CARVE_RADIUS, LAVA_CARVE_RADIUS * 0.25, d);
           var idx = gz * n + gx;
+          var depth = LAVA_CARVE_DEPTH * fade * smoothstep(LAVA_CARVE_RADIUS, LAVA_CARVE_RADIUS * 0.25, d);
           if (depth > grid[idx]) grid[idx] = depth;
+          // Chaleur : pleine sur les berges du lit, fondue jusqu'au rayon large.
+          var hVal = fade * smoothstep(LAVA_HEAT_RADIUS, LAVA_CARVE_RADIUS * 0.4, d);
+          if (hVal > heat[idx]) heat[idx] = hVal;
         }
       }
     }
   }
   lavaCarveGrid = grid;
+  lavaHeatGrid = heat;
 }
 
 function createLavaTexture(renderer) {
@@ -435,6 +543,10 @@ function createLavaRivers(renderer, paths) {
       var len = Math.hypot(fx, fz) || 1;
       var nx = -fz / len, nz = fx / len;
       var w = 0.9 + fbm(pts[s].x * 0.05 + 77, pts[s].z * 0.05 + 13, 2) * 1.8;
+      // La coulée s'affine aux extrémités : elle naît et se perd en pointe, sans
+      // tronçon qui s'arrête net. Le lit creusé fond selon la même loi.
+      var fade = smoothstep(0, 15, s) * smoothstep(pts.length - 1, pts.length - 16, s);
+      w *= 0.35 + 0.65 * fade;
       // Chaque sommet pose exactement sur la surface affichée du terrain : le ruban
       // drapé ne peut plus flotter au-dessus des parois ni s'enfoncer dedans.
       var baseC = meshHeightAt(pts[s].x, pts[s].z);
@@ -749,14 +861,313 @@ function createRocks(riverPoints) {
   return { group: group, colliders: colliders };
 }
 
+// Détails au sol : cailloux clairs épars et plaques de basalte aplaties, pour
+// casser la monotonie du terrain sombre et donner l'échelle, comme sur les
+// références visuelles. Éléments bas, sans collision : le joueur les foule.
+function createGroundDetails(riverPoints) {
+  var rng = makeRng(SEED * 31 + 7);
+  var group = new THREE.Group();
+  var matrix = new THREE.Matrix4();
+  var quat = new THREE.Quaternion();
+  var euler = new THREE.Euler();
+  var scale = new THREE.Vector3();
+  var position = new THREE.Vector3();
+
+  // Cailloux clairs : petits galets gris-beige posés sur le sol, à peine enfouis.
+  var pebbleGeo = createRockGeometry(7.7, 0.7);
+  var pebbleMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, flatShading: true });
+  var pebbles = [];
+  var made = 0;
+  var guard = 0;
+  while (made < PEBBLE_COUNT && guard < PEBBLE_COUNT * 30) {
+    guard++;
+    var x = (rng() * 2 - 1) * TERRAIN_SIZE * 0.47;
+    var z = (rng() * 2 - 1) * TERRAIN_SIZE * 0.47;
+    if (isBlockedSpot(x, z, riverPoints, 2)) continue;
+    var s = 0.18 + rng() * 0.4;
+    euler.set((rng() - 0.5) * 0.5, rng() * Math.PI * 2, (rng() - 0.5) * 0.5);
+    quat.setFromEuler(euler);
+    scale.set(s, s * (0.5 + rng() * 0.3), s * (0.7 + rng() * 0.6));
+    var span = (pebbleGeo.maxY - pebbleGeo.minY) * scale.y;
+    position.set(x, terrainHeight(x, z) - pebbleGeo.minY * scale.y - span * 0.35, z);
+    matrix.compose(position, quat, scale);
+    // Gris-beige clair, légèrement varié pour éviter l'effet de clonage.
+    var l = 0.30 + rng() * 0.16;
+    var warm = 0.9 + rng() * 0.2;
+    pebbles.push({ matrix: matrix.clone(), color: new THREE.Color(l * warm, l * (0.94 + rng() * 0.08), l * (0.85 + rng() * 0.1)) });
+    made++;
+  }
+  var pebbleMesh = new THREE.InstancedMesh(pebbleGeo, pebbleMaterial, pebbles.length);
+  for (var i = 0; i < pebbles.length; i++) {
+    pebbleMesh.setMatrixAt(i, pebbles[i].matrix);
+    pebbleMesh.setColorAt(i, pebbles[i].color);
+  }
+  pebbleMesh.instanceMatrix.needsUpdate = true;
+  if (pebbleMesh.instanceColor) pebbleMesh.instanceColor.needsUpdate = true;
+  group.add(pebbleMesh);
+
+  // Plaques de basalte : dalles très aplaties et larges, mi-enterrées pour suivre
+  // le relief sans flotter, teinte gris sombre à peine plus claire que le sol.
+  var plateGeo = createRockGeometry(55.5, 0.16);
+  var plateMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, flatShading: true });
+  var plates = [];
+  made = 0;
+  guard = 0;
+  while (made < PLATE_COUNT && guard < PLATE_COUNT * 30) {
+    guard++;
+    var px = (rng() * 2 - 1) * TERRAIN_SIZE * 0.46;
+    var pz = (rng() * 2 - 1) * TERRAIN_SIZE * 0.46;
+    if (isBlockedSpot(px, pz, riverPoints, 8)) continue;
+    var ps = 1.6 + rng() * 2.6;
+    euler.set((rng() - 0.5) * 0.14, rng() * Math.PI * 2, (rng() - 0.5) * 0.14);
+    quat.setFromEuler(euler);
+    scale.set(ps * (0.8 + rng() * 0.6), ps * (0.22 + rng() * 0.18), ps * (0.8 + rng() * 0.6));
+    var plateSpan = (plateGeo.maxY - plateGeo.minY) * scale.y;
+    position.set(px, terrainHeight(px, pz) - plateGeo.minY * scale.y - plateSpan * 0.45, pz);
+    matrix.compose(position, quat, scale);
+    var lv = 0.85 + rng() * 0.35;
+    plates.push({ matrix: matrix.clone(), color: new THREE.Color(0.145 * lv, 0.15 * lv, 0.16 * lv) });
+    made++;
+  }
+  var plateMesh = new THREE.InstancedMesh(plateGeo, plateMaterial, plates.length);
+  for (i = 0; i < plates.length; i++) {
+    plateMesh.setMatrixAt(i, plates[i].matrix);
+    plateMesh.setColorAt(i, plates[i].color);
+  }
+  plateMesh.instanceMatrix.needsUpdate = true;
+  if (plateMesh.instanceColor) plateMesh.instanceColor.needsUpdate = true;
+  group.add(plateMesh);
+
+  return { group: group };
+}
+
+// Construit la colonie sur la zone plate du spawn : habitations en demi-dôme de
+// basalte, hangars, tour de guet, rue principale menant à une place centrale
+// monumentale, ruelles, lanternes et aire de stationnement du speeder. Tous les
+// bâtiments portent une antenne (silhouette Star Wars) et repoussent le joueur
+// via des colliders cylindriques.
+function createColony() {
+  var group = new THREE.Group();
+  var colliders = [];
+  var groundY = COLONY_GROUND_Y;
+
+  // Matériaux partagés : basalte des murs, menuiseries sombres, vitrages
+  // émissifs orange, revêtements de sol et béton de la dalle speeder.
+  var wallMaterial = new THREE.MeshStandardMaterial({ color: 0x45403a, roughness: 1, metalness: 0 });
+  var trimMaterial = new THREE.MeshStandardMaterial({ color: 0x2c2824, roughness: 0.9, metalness: 0.1 });
+  var windowMaterial = new THREE.MeshStandardMaterial({ color: 0x201812, emissive: 0xffa860, emissiveIntensity: 1.4, roughness: 0.6 });
+  var streetMaterial = new THREE.MeshStandardMaterial({ color: 0x7d7263, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  var plazaMaterial = new THREE.MeshStandardMaterial({ color: 0x87796a, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  var concreteMaterial = new THREE.MeshStandardMaterial({ color: 0x6e6862, roughness: 0.95, metalness: 0 });
+  var markingMaterial = new THREE.MeshStandardMaterial({ color: 0xd8d0bf, roughness: 0.9, metalness: 0 });
+
+  // Antenne de toit : mât fin, barreaux croisés décroissants et feu orange
+  // émissif au sommet ; posée sur chaque bâtiment de la colonie.
+  function addAntenna(parent, x, y, z, height) {
+    var antenna = new THREE.Group();
+    var mast = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.1, height, 6), trimMaterial);
+    mast.position.y = height / 2;
+    antenna.add(mast);
+    for (var b = 0; b < 3; b++) {
+      var bar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 1.3 - b * 0.35, 5), trimMaterial);
+      bar.rotation.z = Math.PI / 2;
+      bar.position.y = height * (0.45 + b * 0.22);
+      antenna.add(bar);
+    }
+    var tip = new THREE.Mesh(new THREE.SphereGeometry(0.15, 8, 6), windowMaterial);
+    tip.position.y = height + 0.12;
+    antenna.add(tip);
+    antenna.position.set(x, y, z);
+    parent.add(antenna);
+  }
+
+  // Habitation en demi-dôme : coque de basalte, porte côté rue, fenêtres
+  // émissives réparties autour et antenne au sommet. Le groupe entier est
+  // tourné par facing pour orienter la porte vers la rue.
+  function addDome(x, z, radius, facing) {
+    var dome = new THREE.Group();
+    var shell = new THREE.Mesh(new THREE.SphereGeometry(radius, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), wallMaterial);
+    dome.add(shell);
+    var door = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.8, 0.35), trimMaterial);
+    door.position.set(0, 0.9, radius * 0.93);
+    dome.add(door);
+    var winAngles = [-0.85, Math.PI, 0.85];
+    for (var w = 0; w < winAngles.length; w++) {
+      var win = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.5, 0.15), windowMaterial);
+      win.position.set(Math.sin(winAngles[w]) * radius * 0.9, radius * 0.45, Math.cos(winAngles[w]) * radius * 0.9);
+      win.rotation.y = winAngles[w];
+      dome.add(win);
+    }
+    addAntenna(dome, 0, radius * 0.85, 0, 1.4 + radius * 0.3);
+    dome.position.set(x, groundY, z);
+    dome.rotation.y = facing;
+    group.add(dome);
+    colliders.push({ x: x, z: z, r: radius * 0.92 });
+  }
+
+  // Hangar : corps parallélépipédique coiffé d'une demi-coupole aplatie, grand
+  // portail côté rue et antenne d'angle sur le toit.
+  function addHangar(x, z, w, d, h, facing) {
+    var hangar = new THREE.Group();
+    var body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), wallMaterial);
+    body.position.y = h / 2;
+    hangar.add(body);
+    var roof = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 8, 0, Math.PI * 2, 0, Math.PI / 2), trimMaterial);
+    roof.scale.set(w / 2, h * 0.35, d / 2);
+    roof.position.y = h;
+    hangar.add(roof);
+    var gate = new THREE.Mesh(new THREE.BoxGeometry(w * 0.55, h * 0.7, 0.35), trimMaterial);
+    gate.position.set(0, h * 0.35, d / 2 + 0.12);
+    hangar.add(gate);
+    addAntenna(hangar, w * 0.28, h + h * 0.35 * 0.75, -d * 0.2, 2.4);
+    hangar.position.set(x, groundY, z);
+    hangar.rotation.y = facing;
+    group.add(hangar);
+    colliders.push({ x: x, z: z, r: Math.max(w, d) * 0.62 });
+  }
+
+  // Tour de guet : fût conique, plate-forme, cabine ceinturée d'un vitrage
+  // émissif et grand mât d'antenne ; le point culminant de la colonie.
+  function addTower(x, z) {
+    var tower = new THREE.Group();
+    var shaft = new THREE.Mesh(new THREE.CylinderGeometry(1.5, 1.9, 9, 10), wallMaterial);
+    shaft.position.y = 4.5;
+    tower.add(shaft);
+    var deck = new THREE.Mesh(new THREE.CylinderGeometry(2.7, 2.7, 0.5, 10), trimMaterial);
+    deck.position.y = 9.2;
+    tower.add(deck);
+    var cabin = new THREE.Mesh(new THREE.CylinderGeometry(2.1, 2.1, 1.2, 10), trimMaterial);
+    cabin.position.y = 10;
+    tower.add(cabin);
+    var belt = new THREE.Mesh(new THREE.CylinderGeometry(2.18, 2.18, 0.4, 10), windowMaterial);
+    belt.position.y = 10.1;
+    tower.add(belt);
+    addAntenna(tower, 0, 10.6, 0, 3.2);
+    tower.position.set(x, groundY, z);
+    group.add(tower);
+    colliders.push({ x: x, z: z, r: 2.5 });
+  }
+
+  // Lanterne de rue : poteau et globe émissif qui balise la circulation.
+  function addLantern(x, z) {
+    var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, 3.2, 6), trimMaterial);
+    pole.position.set(x, groundY + 1.6, z);
+    group.add(pole);
+    var lamp = new THREE.Mesh(new THREE.SphereGeometry(0.34, 10, 8), windowMaterial);
+    lamp.position.set(x, groundY + 3.4, z);
+    group.add(lamp);
+    colliders.push({ x: x, z: z, r: 0.4 });
+  }
+
+  // Sols : rue principale nord-sud, place centrale circulaire et deux ruelles
+  // est-ouest ; simples nappes posées sur la plaine, décalées en hauteur et
+  // avec polygonOffset pour éviter le z-fighting avec le terrain.
+  var street = new THREE.Mesh(new THREE.PlaneGeometry(STREET_WIDTH, 180), streetMaterial);
+  street.rotation.x = -Math.PI / 2;
+  street.position.set(0, groundY + 0.04, COLONY_CENTER_Z);
+  group.add(street);
+  var plaza = new THREE.Mesh(new THREE.CircleGeometry(15, 40), plazaMaterial);
+  plaza.rotation.x = -Math.PI / 2;
+  plaza.position.set(0, groundY + 0.07, COLONY_CENTER_Z);
+  group.add(plaza);
+  var alleyGeometry = new THREE.PlaneGeometry(30, 6);
+  var alleyWest = new THREE.Mesh(alleyGeometry, streetMaterial);
+  alleyWest.rotation.x = -Math.PI / 2;
+  alleyWest.position.set(19, groundY + 0.05, -172);
+  group.add(alleyWest);
+  var alleyEast = new THREE.Mesh(alleyGeometry, streetMaterial);
+  alleyEast.rotation.x = -Math.PI / 2;
+  alleyEast.position.set(-19, groundY + 0.05, -166);
+  group.add(alleyEast);
+
+  // Monument de la place : dalle circulaire, obélisque effilé et feu de
+  // balise au sommet, cœur de la vie de la colonie.
+  var dais = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.8, 0.5, 24), concreteMaterial);
+  dais.position.set(0, groundY + 0.25, COLONY_CENTER_Z);
+  group.add(dais);
+  var obelisk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.55, 4.6, 4), trimMaterial);
+  obelisk.position.set(0, groundY + 2.8, COLONY_CENTER_Z);
+  group.add(obelisk);
+  var beacon = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 6), windowMaterial);
+  beacon.position.set(0, groundY + 5.2, COLONY_CENTER_Z);
+  group.add(beacon);
+  colliders.push({ x: 0, z: COLONY_CENTER_Z, r: 5.1 });
+
+  // Habitants : dômes alignés de façon irrégulière de part et d'autre de la
+  // rue, portes tournées vers elle, plus deux dômes au sud de la place.
+  var domes = [
+    [20, -84, 5, -Math.PI / 2],
+    [28, -112, 4.4, -Math.PI / 2],
+    [36, -140, 5.2, -Math.PI / 2],
+    [24, -190, 5.4, -Math.PI / 2],
+    [-20, -80, 4.5, Math.PI / 2],
+    [-27, -106, 5.5, Math.PI / 2],
+    [-35, -134, 4.2, Math.PI / 2],
+    [-22, -186, 5, Math.PI / 2],
+    [14, -212, 4, 0],
+    [-12, -218, 4, 0]
+  ];
+  for (var i = 0; i < domes.length; i++) {
+    addDome(domes[i][0], domes[i][1], domes[i][2], domes[i][3]);
+  }
+
+  // Hangars : un au nord-est près du quartier, un à l'ouest côté dalle speeder.
+  addHangar(-31, -156, 14, 10, 5, Math.PI / 2);
+  addHangar(30, -224, 12, 9, 4.5, -Math.PI / 2);
+  addTower(-14, -145);
+
+  // Lanternes alternées le long de la rue principale.
+  var lanternSpots = [[5.5, -78], [-5.5, -100], [5.5, -122], [-5.5, -178], [5.5, -200], [-5.5, -226]];
+  for (var l = 0; l < lanternSpots.length; l++) {
+    addLantern(lanternSpots[l][0], lanternSpots[l][1]);
+  }
+
+  // Aire de stationnement du speeder : dalle béton surélevée, cercle et anneau
+  // de marquage peints, quatre bornes d'angle à feu émissif. Plateforme
+  // franchissable : pas de collider au centre, le speeder s'y posera.
+  var pad = new THREE.Mesh(new THREE.BoxGeometry(16, 0.3, 16), concreteMaterial);
+  pad.position.set(SPEEDER_PAD.x, groundY + 0.15, SPEEDER_PAD.z);
+  group.add(pad);
+  var padRing = new THREE.Mesh(new THREE.RingGeometry(4.6, 5.4, 36), markingMaterial);
+  padRing.rotation.x = -Math.PI / 2;
+  padRing.position.set(SPEEDER_PAD.x, groundY + 0.33, SPEEDER_PAD.z);
+  group.add(padRing);
+  var padSpot = new THREE.Mesh(new THREE.CircleGeometry(1.3, 20), markingMaterial);
+  padSpot.rotation.x = -Math.PI / 2;
+  padSpot.position.set(SPEEDER_PAD.x, groundY + 0.33, SPEEDER_PAD.z);
+  group.add(padSpot);
+  for (var c = 0; c < 4; c++) {
+    var bx = SPEEDER_PAD.x + (c % 2 ? 7.4 : -7.4);
+    var bz = SPEEDER_PAD.z + (c < 2 ? 7.4 : -7.4);
+    var post = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1, 8), trimMaterial);
+    post.position.set(bx, groundY + 0.8, bz);
+    group.add(post);
+    var cap = new THREE.Mesh(new THREE.SphereGeometry(0.16, 8, 6), windowMaterial);
+    cap.position.set(bx, groundY + 1.36, bz);
+    group.add(cap);
+    colliders.push({ x: bx, z: bz, r: 0.35 });
+  }
+
+  return { group: group, colliders: colliders };
+}
+
 function createWorld(scene, renderer) {
   scene.background = new THREE.Color(SKY_ZENITH);
   scene.fog = new THREE.FogExp2(SKY_HORIZON, 0.0011);
   scene.add(new THREE.HemisphereLight(0x9fb2c8, 0x1a100a, 0.8));
-  var sun = new THREE.DirectionalLight(0xcdd6e2, 1.15);
-  sun.position.set(-70, 110, 40);
+  // Soleil bas et chaud : sa direction unitaire pilote à la fois la lumière
+  // directionnelle et la position du disque visible sur la voûte. Azimut placé
+  // face au spawn (vers -z) pour qu'il soit visible dès l'arrivée.
+  var sunDir = new THREE.Vector3(
+    Math.cos(SUN_ELEVATION) * Math.cos(SUN_AZIMUTH),
+    Math.sin(SUN_ELEVATION),
+    Math.cos(SUN_ELEVATION) * Math.sin(SUN_AZIMUTH)
+  );
+  var sun = new THREE.DirectionalLight(SUN_LIGHT_COLOR, SUN_LIGHT_INTENSITY);
+  sun.position.copy(sunDir).multiplyScalar(500);
   scene.add(sun);
   var skyDome = createSkyDome();
+  skyDome.add(createSunDisk(sunDir));
   scene.add(skyDome);
   // Les tracés de lave précèdent le terrain : ils creusent les lits dans
   // terrainHeight, puis les rubans sont construits par-dessus.
@@ -767,9 +1178,14 @@ function createWorld(scene, renderer) {
   scene.add(lava.group);
   var rocks = createRocks(lava.points);
   scene.add(rocks.group);
+  var details = createGroundDetails(lava.points);
+  scene.add(details.group);
   var fumaroles = createFumaroles(lava.points);
   scene.add(fumaroles.group);
-  return { skyDome: skyDome, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders), fumaroles: fumaroles };
+  // La colonie s'élève sur la zone plate du spawn, déjà vierge de tout obstacle.
+  var colony = createColony();
+  scene.add(colony.group);
+  return { skyDome: skyDome, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders, colony.colliders), fumaroles: fumaroles };
 }
 
 function Player(camera, domElement, rockColliders) {
