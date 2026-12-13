@@ -239,7 +239,9 @@ function createSkyDome() {
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   var texture = new THREE.CanvasTexture(canvas);
   var geometry = new THREE.SphereGeometry(SKY_DOME_RADIUS, 32, 16);
-  var material = new THREE.MeshBasicMaterial({ map: texture, side: THREE.BackSide, fog: false, depthWrite: false });
+  // Le dôme est exempté du tone mapping : son dégradé reste exactement celui
+  // qui a été peint, sans assombrissement ni désaturation.
+  var material = new THREE.MeshBasicMaterial({ map: texture, side: THREE.BackSide, fog: false, depthWrite: false, toneMapped: false });
   var dome = new THREE.Mesh(geometry, material);
   dome.renderOrder = -1;
   return dome;
@@ -259,7 +261,8 @@ function createSunDisk(direction) {
   grad.addColorStop(1, 'rgba(255,140,60,0)');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, 128, 128);
-  var material = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false, fog: false });
+  // Le disque solaire est exempté du tone mapping pour rester éclatant.
+  var material = new THREE.SpriteMaterial({ map: new THREE.CanvasTexture(canvas), transparent: true, depthWrite: false, fog: false, toneMapped: false });
   var sprite = new THREE.Sprite(material);
   sprite.position.copy(direction).multiplyScalar(SKY_DOME_RADIUS * 0.93);
   sprite.scale.set(SUN_DISK_SIZE, SUN_DISK_SIZE, 1);
@@ -271,6 +274,13 @@ function Engine(container) {
   this.renderer = new THREE.WebGLRenderer({ antialias: true });
   this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   this.renderer.setSize(window.innerWidth, window.innerHeight);
+  // Rendu filmique : le tone mapping compresse progressivement les hautes
+  // lumières (lave, soleil) au lieu de les écrêter brutalement au blanc.
+  this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  this.renderer.toneMappingExposure = 1.15;
+  // Ombres portées : activées globalement, la lumière du soleil porte la carte.
+  this.renderer.shadowMap.enabled = true;
+  this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
   container.appendChild(this.renderer.domElement);
   this.camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 2000);
   this.scene = new THREE.Scene();
@@ -353,7 +363,10 @@ function createTerrain(renderer) {
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
   geo.computeVertexNormals();
   var mat = new THREE.MeshStandardMaterial({ map: createRockTexture(renderer), vertexColors: true, roughness: 1, metalness: 0 });
-  return new THREE.Mesh(geo, mat);
+  // Le terrain reçoit les ombres : rien ne dépasse de lui, il ne projette rien.
+  var terrain = new THREE.Mesh(geo, mat);
+  terrain.receiveShadow = true;
+  return terrain;
 }
 
 // Génère les tracés des rivières de lave (points + sens d'écoulement) sans créer
@@ -1165,7 +1178,26 @@ function createWorld(scene, renderer) {
   );
   var sun = new THREE.DirectionalLight(SUN_LIGHT_COLOR, SUN_LIGHT_INTENSITY);
   sun.position.copy(sunDir).multiplyScalar(500);
+  // Carte d'ombre du soleil : un cadre serré (180 m de côté) garantit des
+  // ombres nettes ; sa position et sa cible sont recentrées sur le joueur à
+  // chaque image (voir la boucle principale). Résolution réduite sur petits
+  // écrans pour préserver les performances mobiles.
+  var shadowSize = Math.min(window.innerWidth, window.innerHeight) < 820 ? 1024 : 2048;
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
+  sun.shadow.camera.near = 50;
+  sun.shadow.camera.far = 600;
+  sun.shadow.camera.left = -90;
+  sun.shadow.camera.right = 90;
+  sun.shadow.camera.top = 90;
+  sun.shadow.camera.bottom = -90;
+  sun.shadow.camera.updateProjectionMatrix();
+  // Biais : écarte l'auto-ombrage parasite (bandes sombres) sur le terrain.
+  sun.shadow.bias = -0.0002;
+  sun.shadow.normalBias = 0.05;
   scene.add(sun);
+  // La cible du soleil doit appartenir à la scène pour être déplacée en douceur.
+  scene.add(sun.target);
   var skyDome = createSkyDome();
   skyDome.add(createSunDisk(sunDir));
   scene.add(skyDome);
@@ -1185,7 +1217,17 @@ function createWorld(scene, renderer) {
   // La colonie s'élève sur la zone plate du spawn, déjà vierge de tout obstacle.
   var colony = createColony();
   scene.add(colony.group);
-  return { skyDome: skyDome, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders, colony.colliders), fumaroles: fumaroles };
+  // Les objets pleins projettent et reçoivent les ombres. Les sprites de fumée
+  // sont naturellement exclus : seuls les maillages (o.isMesh) sont marqués.
+  [rocks.group, fumaroles.group, colony.group].forEach(function (part) {
+    part.traverse(function (node) {
+      if (node.isMesh) {
+        node.castShadow = true;
+        node.receiveShadow = true;
+      }
+    });
+  });
+  return { skyDome: skyDome, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders, colony.colliders), fumaroles: fumaroles, sun: sun, sunDir: sunDir };
 }
 
 function Player(camera, domElement, rockColliders) {
@@ -1271,6 +1313,15 @@ try {
     engine.add(world.fumaroles);
     var player = new Player(engine.camera, engine.renderer.domElement, world.rockColliders);
     engine.add(player);
+    // La carte d'ombre suit le joueur : le soleil reste fixé à 300 m de lui
+    // dans sa direction d'origine, cadré sur sa position, pour que la zone
+    // d'ombres nettes l'accompagne partout sans perdre en précision.
+    engine.add({
+      update: function () {
+        world.sun.position.copy(player.position).addScaledVector(world.sunDir, 300);
+        world.sun.target.position.copy(player.position);
+      }
+    });
     showInfo(HINT_UNLOCKED);
     engine.start();
   }
