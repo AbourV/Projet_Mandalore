@@ -33,10 +33,12 @@ var SUN_AZIMUTH = -Math.PI / 2;
 var SUN_ELEVATION = 0.2;
 var SUN_DISK_SIZE = 140;
 var SUN_LIGHT_COLOR = 0xffc890;
-var SUN_LIGHT_INTENSITY = 1.25;
+var SUN_LIGHT_INTENSITY = 1.1;
 var TERRAIN_SIZE = 2000;
 var TERRAIN_SEGMENTS = 426;
-var ROCK_TEX_REPEAT = 87;
+// Répétitions de la texture de sol : 60 donne une période de 33 m, assez large
+// pour que le motif ne se devine pas, associée à un canevas 1024 pour le détail.
+var ROCK_TEX_REPEAT = 60;
 var ROCK_CLUSTER_COUNT = 80;
 var ROCK_CLUSTER_SIZE_MIN = 3;
 var ROCK_CLUSTER_SIZE_MAX = 9;
@@ -303,25 +305,57 @@ Engine.prototype.start = function () {
 };
 
 function createRockTexture(renderer) {
+  // Texture du sol en quatre échelles superposées : grain fin, mouchetis moyen,
+  // grandes plages de teinte et fissures volcaniques. Les grandes échelles
+  // donnent une structure qui reste lisible même quand la tuile se répète :
+  // c'est ce qui casse la perception de répétition à courte distance.
   var rng = makeRng(SEED * 7 + 3);
   var canvas = document.createElement('canvas');
-  canvas.width = canvas.height = 512;
+  canvas.width = canvas.height = 1024;
   var ctx = canvas.getContext('2d');
   ctx.fillStyle = '#393028';
-  ctx.fillRect(0, 0, 512, 512);
+  ctx.fillRect(0, 0, 1024, 1024);
+  // Grain : points de basalte de 4 à 15 cm au sol (1 pixel = 3,2 cm sur la tuile).
   var palette = ['#28211a', '#38302a', '#463b31', '#241d16', '#42372c', '#2e261e'];
-  for (var i = 0; i < 9000; i++) {
+  for (var i = 0; i < 20000; i++) {
     ctx.fillStyle = palette[Math.floor(rng() * palette.length)];
     ctx.beginPath();
-    ctx.arc(rng() * 512, rng() * 512, 0.8 + rng() * 2.6, 0, Math.PI * 2);
+    ctx.arc(rng() * 1024, rng() * 1024, 1.1 + rng() * 3.6, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.globalAlpha = 0.07;
-  for (i = 0; i < 40; i++) {
+  // Mouchetis moyen : taches de cendre et de roche sombre de 1 à 3,2 m de rayon,
+  // dimension d'origine des « cailloux » visibles avant l'agrandissement du canevas.
+  ctx.globalAlpha = 0.12;
+  for (i = 0; i < 82; i++) {
     ctx.fillStyle = i % 2 ? '#564639' : '#1c1510';
     ctx.beginPath();
-    ctx.arc(rng() * 512, rng() * 512, 25 + rng() * 70, 0, Math.PI * 2);
+    ctx.arc(rng() * 1024, rng() * 1024, 30 + rng() * 70, 0, Math.PI * 2);
     ctx.fill();
+  }
+  // Grandes plages : dérive lente de teinte sur la tuile entière.
+  ctx.globalAlpha = 0.07;
+  for (i = 0; i < 24; i++) {
+    ctx.fillStyle = i % 2 ? '#4a3f34' : '#231c15';
+    ctx.beginPath();
+    ctx.arc(rng() * 1024, rng() * 1024, 120 + rng() * 220, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // Fissures : polylignes sombres sinueuses, signature volcanique du sol.
+  ctx.globalAlpha = 0.18;
+  ctx.strokeStyle = '#191310';
+  ctx.lineWidth = 1.5;
+  for (i = 0; i < 70; i++) {
+    var cx = rng() * 1024, cy = rng() * 1024;
+    var ang = rng() * Math.PI * 2;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    for (var s = 0; s < 3 + Math.floor(rng() * 5); s++) {
+      ang += (rng() - 0.5) * 1.2;
+      cx += Math.cos(ang) * (6 + rng() * 18);
+      cy += Math.sin(ang) * (6 + rng() * 18);
+      ctx.lineTo(cx, cy);
+    }
+    ctx.stroke();
   }
   ctx.globalAlpha = 1;
   var texture = new THREE.CanvasTexture(canvas);
@@ -345,19 +379,21 @@ function createTerrain(renderer) {
     var warmth = Math.max(0, patch - 0.55) * 2.2;
     var ashMask = smoothstep(0.52, 0.68, fbm(x * 0.006 + 911.7, z * 0.006 + 377.3, 2));
     var shade = Math.min(1, Math.max(0, (h + 8) / 110));
-    var baseR = lerp(0.10, 0.24, warmth) + shade * 0.07;
-    var baseG = lerp(0.085, 0.17, warmth) + shade * 0.055;
-    var baseB = lerp(0.075, 0.13, warmth) + shade * 0.045;
-    colors[i * 3] = lerp(baseR, 0.36, ashMask * 0.85);
-    colors[i * 3 + 1] = lerp(baseG, 0.345, ashMask * 0.85);
-    colors[i * 3 + 2] = lerp(baseB, 0.325, ashMask * 0.85);
+    // Albédo du sol : suffisamment clair pour que le contre-jour (ciel + remplissage
+    // seuls) reste lisible, tout en gardant la cendre sombre voulu pour Nevarro.
+    var baseR = lerp(0.15, 0.28, warmth) + shade * 0.07;
+    var baseG = lerp(0.125, 0.20, warmth) + shade * 0.055;
+    var baseB = lerp(0.11, 0.155, warmth) + shade * 0.045;
+    colors[i * 3] = lerp(baseR, 0.42, ashMask * 0.85);
+    colors[i * 3 + 1] = lerp(baseG, 0.40, ashMask * 0.85);
+    colors[i * 3 + 2] = lerp(baseB, 0.375, ashMask * 0.85);
     // Sol brûlé près des coulées : les berges virent au rouge-basalte chauffé,
     // d'autant plus marqué qu'on est proche de la lave (grille de chaleur).
     if (lavaHeatGrid) {
       var heat = sampleLavaGrid(lavaHeatGrid, x, z);
-      colors[i * 3] = lerp(colors[i * 3], 0.32, heat * 0.9);
-      colors[i * 3 + 1] = lerp(colors[i * 3 + 1], 0.11, heat * 0.9);
-      colors[i * 3 + 2] = lerp(colors[i * 3 + 2], 0.04, heat * 0.9);
+      colors[i * 3] = lerp(colors[i * 3], 0.38, heat * 0.9);
+      colors[i * 3 + 1] = lerp(colors[i * 3 + 1], 0.13, heat * 0.9);
+      colors[i * 3 + 2] = lerp(colors[i * 3 + 2], 0.05, heat * 0.9);
     }
   }
   geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
@@ -1167,7 +1203,9 @@ function createColony() {
 function createWorld(scene, renderer) {
   scene.background = new THREE.Color(SKY_ZENITH);
   scene.fog = new THREE.FogExp2(SKY_HORIZON, 0.0011);
-  scene.add(new THREE.HemisphereLight(0x9fb2c8, 0x1a100a, 0.8));
+  // Lumière d'ambiance : le rebond du sol est éclairci et renforcé pour que le
+  // terrain dos au soleil reste lisible au lieu de plonger dans le noir.
+  scene.add(new THREE.HemisphereLight(0x9fb2c8, 0x6a5540, 1.2));
   // Soleil bas et chaud : sa direction unitaire pilote à la fois la lumière
   // directionnelle et la position du disque visible sur la voûte. Azimut placé
   // face au spawn (vers -z) pour qu'il soit visible dès l'arrivée.
@@ -1198,6 +1236,12 @@ function createWorld(scene, renderer) {
   scene.add(sun);
   // La cible du soleil doit appartenir à la scène pour être déplacée en douceur.
   scene.add(sun.target);
+  // Lumière de remplissage : rebond froid du ciel venant de l'opposé du soleil,
+  // sans ombres ; elle débouche les zones à contre-jour sans aplatir le relief.
+  var fillDir = new THREE.Vector3(-sunDir.x, 0.6, -sunDir.z).normalize();
+  var fill = new THREE.DirectionalLight(0x8fa3bd, 0.65);
+  fill.position.copy(fillDir).multiplyScalar(400);
+  scene.add(fill);
   var skyDome = createSkyDome();
   skyDome.add(createSunDisk(sunDir));
   scene.add(skyDome);
