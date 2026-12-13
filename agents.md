@@ -9,3 +9,4 @@
 - Ne modifie pas les fichiers générés (`dist/`) ni les dépendances installées (`node_modules/`) à la main.
 - Commentes le code : indiques l'intention du code. Ne paraphrase pas le code.
 - Commentes chaque fonction
+

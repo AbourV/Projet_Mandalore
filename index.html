@@ -26,7 +26,9 @@ var SPRINT_SPEED = 12;
 var LOOK_SENSITIVITY = 0.0022;
 var PITCH_LIMIT = Math.PI / 2 - 0.05;
 var GROUND_LIMIT = 975;
-var SKY_COLOR = 0x5d6a76;
+var SKY_ZENITH = 0x5d6a76;
+var SKY_HORIZON = 0xc9b7a3;
+var SKY_DOME_RADIUS = 1200;
 var TERRAIN_SIZE = 2000;
 var TERRAIN_SEGMENTS = 426;
 var ROCK_TEX_REPEAT = 87;
@@ -38,8 +40,19 @@ var MONOLITH_COUNT = 24;
 var LAVA_RIVER_COUNT = 7;
 var LAVA_FLOW_SPEED = 0.05;
 var LAVA_PULSE_SPEED = 1.7;
+var LAVA_CARVE_DEPTH = 2.2;
+var LAVA_CARVE_RADIUS = 10;
+var LAVA_CARVE_GRID = 385;
+var CARVE_CELL = TERRAIN_SIZE / (LAVA_CARVE_GRID - 1);
+var FUMAROLE_COUNT = 18;
+var SMOKE_PUFFS_PER_PLUME = 4;
+var SMOKE_RISE_HEIGHT = 24;
+var SMOKE_LIFETIME = 9;
 var PLAYER_RADIUS = 0.55;
 var SEED = 1337;
+// Grille des profondeurs de creusement des lits de lave, remplie avant la
+// création du terrain et lue par terrainHeight ; null tant qu'elle n'existe pas.
+var lavaCarveGrid = null;
 
 var FLAT_ZONES = [
   { x: 0, z: -150, radius: 110, height: 3 },
@@ -132,24 +145,80 @@ function terrainHeight(x, z) {
     var d = Math.hypot(x - zone.x, z - zone.z);
     h = lerp(zone.height, h, smoothstep(zone.radius, zone.radius * 1.9, d));
   }
+  // Creusement des lits de lave : la grille précalculée abaisse le sol sous les
+  // rivières pour que la lave coule dans un canal, et non au-dessus du relief.
+  if (lavaCarveGrid) {
+    var fx = (x + TERRAIN_SIZE / 2) / CARVE_CELL;
+    var fz = (z + TERRAIN_SIZE / 2) / CARVE_CELL;
+    var ix = Math.max(0, Math.min(LAVA_CARVE_GRID - 2, Math.floor(fx)));
+    var iz = Math.max(0, Math.min(LAVA_CARVE_GRID - 2, Math.floor(fz)));
+    var tx = Math.max(0, Math.min(1, fx - ix));
+    var tz = Math.max(0, Math.min(1, fz - iz));
+    var i00 = iz * LAVA_CARVE_GRID + ix;
+    var c00 = lavaCarveGrid[i00], c10 = lavaCarveGrid[i00 + 1];
+    var c01 = lavaCarveGrid[i00 + LAVA_CARVE_GRID], c11 = lavaCarveGrid[i00 + LAVA_CARVE_GRID + 1];
+    h -= lerp(lerp(c00, c10, tx), lerp(c01, c11, tx), tz);
+  }
   return h;
 }
 
-function meshTop(x, z) {
+// Hauteur exacte du maillage de terrain rendu en (x, z) : le plan est découpé en
+// cellules partagées le long d'une diagonale ; on interpole barycentriquement dans
+// le bon triangle. Contrairement à un maximum de coins, cette valeur est celle de
+// la surface réellement affichée, même sur les parois des lits de lave.
+function meshHeightAt(x, z) {
   var cell = TERRAIN_SIZE / TERRAIN_SEGMENTS;
   var half = TERRAIN_SIZE / 2;
-  var gx = Math.floor((x + half) / cell) * cell - half;
-  var gz = Math.floor((z + half) / cell) * cell - half;
-  var m = terrainHeight(gx, gz);
-  m = Math.max(m, terrainHeight(gx + cell, gz));
-  m = Math.max(m, terrainHeight(gx, gz + cell));
-  m = Math.max(m, terrainHeight(gx + cell, gz + cell));
-  return m;
+  var u = Math.min(Math.max((x + half) / cell, 0), TERRAIN_SEGMENTS - 0.0001);
+  var v = Math.min(Math.max((z + half) / cell, 0), TERRAIN_SEGMENTS - 0.0001);
+  var fu = u - Math.floor(u);
+  var fv = v - Math.floor(v);
+  var kx = Math.floor(u), kz = Math.floor(v);
+  var h00 = terrainHeight(-half + kx * cell, -half + kz * cell);
+  var h10 = terrainHeight(-half + (kx + 1) * cell, -half + kz * cell);
+  var h01 = terrainHeight(-half + kx * cell, -half + (kz + 1) * cell);
+  var h11 = terrainHeight(-half + (kx + 1) * cell, -half + (kz + 1) * cell);
+  // Découpe du PlaneGeometry : triangle inférieur gauche si fu + fv <= 1, sinon
+  // triangle supérieur droit, la diagonale reliant (x-, z-) à (x+, z+).
+  if (fu + fv <= 1) {
+    return h00 * (1 - fu - fv) + h01 * fv + h10 * fu;
+  }
+  return h11 * (fu + fv - 1) + h01 * (1 - fu) + h10 * (1 - fv);
 }
 
 function hash3(x, y, z) {
   var n = Math.sin(x * 12.9898 + y * 78.233 + z * 37.719) * 43758.5453;
   return n - Math.floor(n);
+}
+
+// Convertit une couleur numérique en chaîne CSS hexadécimale pour le canvas du ciel.
+function colorCss(color) {
+  return '#' + ('00000' + color.toString(16)).slice(-6);
+}
+
+// Crée le dôme de ciel : une grande sphère inversée dont la texture dégradée passe
+// du bleu-gris du zénith à un horizon chaud, comme sur les références visuelles.
+// Le matériau ignore le brouillard : c'est le terrain qui s'y fond, pas le ciel.
+function createSkyDome() {
+  var canvas = document.createElement('canvas');
+  canvas.width = 2;
+  canvas.height = 512;
+  var ctx = canvas.getContext('2d');
+  var gradient = ctx.createLinearGradient(0, 0, 0, canvas.height);
+  gradient.addColorStop(0.0, colorCss(SKY_ZENITH));
+  gradient.addColorStop(0.38, colorCss(0x97a0a8));
+  gradient.addColorStop(0.48, colorCss(SKY_HORIZON));
+  gradient.addColorStop(0.5, colorCss(SKY_HORIZON));
+  gradient.addColorStop(0.6, colorCss(0x7d7268));
+  gradient.addColorStop(1.0, colorCss(0x453c35));
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  var texture = new THREE.CanvasTexture(canvas);
+  var geometry = new THREE.SphereGeometry(SKY_DOME_RADIUS, 32, 16);
+  var material = new THREE.MeshBasicMaterial({ map: texture, side: THREE.BackSide, fog: false, depthWrite: false });
+  var dome = new THREE.Mesh(geometry, material);
+  dome.renderOrder = -1;
+  return dome;
 }
 
 function Engine(container) {
@@ -234,6 +303,65 @@ function createTerrain(renderer) {
   return new THREE.Mesh(geo, mat);
 }
 
+// Génère les tracés des rivières de lave (points + sens d'écoulement) sans créer
+// de géométrie : les tracés doivent exister avant le terrain pour creuser les lits.
+function generateLavaPaths() {
+  var rng = makeRng(424242);
+  var paths = [];
+  for (var i = 0; i < LAVA_RIVER_COUNT; i++) {
+    var angle = rng() * Math.PI * 2;
+    var dist = 200 + rng() * 580;
+    var px = Math.cos(angle) * dist;
+    var pz = Math.sin(angle) * dist;
+    var dir = rng() * Math.PI * 2;
+    var pts = [];
+    for (var s = 0; s < 96; s++) {
+      // Marge élargie autour des zones plates : le creusement (rayon 10 m) ne doit
+      // pas entamer leurs bordures.
+      var blocked = Math.hypot(px, pz) > TERRAIN_SIZE * 0.47;
+      for (var f = 0; f < FLAT_ZONES.length; f++) {
+        if (Math.hypot(px - FLAT_ZONES[f].x, pz - FLAT_ZONES[f].z) < FLAT_ZONES[f].radius + LAVA_CARVE_RADIUS + 4) blocked = true;
+      }
+      if (blocked) break;
+      pts.push({ x: px, z: pz });
+      dir += (valueNoise(px * 0.024, pz * 0.024) - 0.5) * 2.4;
+      px += Math.cos(dir) * 7;
+      pz += Math.sin(dir) * 7;
+    }
+    if (pts.length < 6) continue;
+    var flowSign = terrainHeight(pts[pts.length - 1].x, pts[pts.length - 1].z) < terrainHeight(pts[0].x, pts[0].z) ? 1 : -1;
+    paths.push({ pts: pts, flowSign: flowSign });
+  }
+  return paths;
+}
+
+// Rasterise les tracés de lave dans une grille de profondeurs : chaque point tampe
+// une cuvette lisse (fond plat, bords fondus) ; terrainHeight lira cette grille
+// pour creuser le lit sous chaque rivière avant de placer le moindre sommet.
+function buildLavaCarveGrid(paths) {
+  var n = LAVA_CARVE_GRID;
+  var grid = new Float32Array(n * n);
+  for (var p = 0; p < paths.length; p++) {
+    var pts = paths[p].pts;
+    for (var s = 0; s < pts.length; s++) {
+      var cx = (pts[s].x + TERRAIN_SIZE / 2) / CARVE_CELL;
+      var cz = (pts[s].z + TERRAIN_SIZE / 2) / CARVE_CELL;
+      var reach = LAVA_CARVE_RADIUS / CARVE_CELL;
+      var x0 = Math.max(0, Math.floor(cx - reach)), x1 = Math.min(n - 1, Math.ceil(cx + reach));
+      var z0 = Math.max(0, Math.floor(cz - reach)), z1 = Math.min(n - 1, Math.ceil(cz + reach));
+      for (var gz = z0; gz <= z1; gz++) {
+        for (var gx = x0; gx <= x1; gx++) {
+          var d = Math.hypot((gx - cx) * CARVE_CELL, (gz - cz) * CARVE_CELL);
+          var depth = LAVA_CARVE_DEPTH * smoothstep(LAVA_CARVE_RADIUS, LAVA_CARVE_RADIUS * 0.25, d);
+          var idx = gz * n + gx;
+          if (depth > grid[idx]) grid[idx] = depth;
+        }
+      }
+    }
+  }
+  lavaCarveGrid = grid;
+}
+
 function createLavaTexture(renderer) {
   var rng = makeRng(SEED * 13 + 5);
   var canvas = document.createElement('canvas');
@@ -262,62 +390,78 @@ function createLavaTexture(renderer) {
   return texture;
 }
 
-function createLavaRivers(renderer) {
-  var rng = makeRng(424242);
+// Construit les rubans de lave et leurs halos à partir des tracés déjà générés :
+// chaque sommet pose sur le sol creusé à sa propre position, plus de lave enlevée.
+function createLavaRivers(renderer, paths) {
   var allPoints = [];
   var group = new THREE.Group();
   var lavaTexture = createLavaTexture(renderer);
   var rivers = [];
-  for (var i = 0; i < LAVA_RIVER_COUNT; i++) {
-    var angle = rng() * Math.PI * 2;
-    var dist = 200 + rng() * 580;
-    var px = Math.cos(angle) * dist;
-    var pz = Math.sin(angle) * dist;
-    var dir = rng() * Math.PI * 2;
-    var pts = [];
-    for (var s = 0; s < 96; s++) {
-      var blocked = Math.hypot(px, pz) > TERRAIN_SIZE * 0.47;
-      for (var f = 0; f < FLAT_ZONES.length; f++) {
-        if (Math.hypot(px - FLAT_ZONES[f].x, pz - FLAT_ZONES[f].z) < FLAT_ZONES[f].radius + 6) blocked = true;
+
+  // Ré-échantillonne le tracé en sous-points réguliers : les rubans épousent les
+  // méandres du lit au lieu d'en couper les parois en ligne droite entre sections.
+  function resamplePath(src, sub) {
+    var out = [];
+    for (var s = 0; s < src.length - 1; s++) {
+      for (var k = 0; k < sub; k++) {
+        var t = k / sub;
+        out.push({ x: src[s].x + (src[s + 1].x - src[s].x) * t, z: src[s].z + (src[s + 1].z - src[s].z) * t });
       }
-      if (blocked) break;
-      pts.push({ x: px, z: pz });
-      dir += (valueNoise(px * 0.018, pz * 0.018) - 0.5) * 1.7;
-      px += Math.cos(dir) * 7;
-      pz += Math.sin(dir) * 7;
     }
-    if (pts.length < 6) continue;
-    var flowSign = terrainHeight(pts[pts.length - 1].x, pts[pts.length - 1].z) < terrainHeight(pts[0].x, pts[0].z) ? 1 : -1;
+    out.push({ x: src[src.length - 1].x, z: src[src.length - 1].z });
+    return out;
+  }
+
+  for (var i = 0; i < paths.length; i++) {
+    var pts = resamplePath(paths[i].pts, 3);
+    var flowSign = paths[i].flowSign;
     var riverTexture = lavaTexture.clone();
     riverTexture.needsUpdate = true;
     var material = new THREE.MeshBasicMaterial({ map: riverTexture, vertexColors: true, side: THREE.DoubleSide });
-    rivers.push({ material: material, flowSign: flowSign });
+    // Halo additif sous le ruban : faible lueur orangée qui déborde sur la roche proche.
+    var haloMaterial = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, side: THREE.DoubleSide });
+    rivers.push({ material: material, haloMaterial: haloMaterial, flowSign: flowSign });
     var positions = [];
     var colors = [];
     var uvs = [];
     var indices = [];
+    var haloPositions = [];
+    var haloColors = [];
     var arc = 0;
-    for (s = 0; s < pts.length; s++) {
+    for (var s = 0; s < pts.length; s++) {
       var prev = pts[Math.max(0, s - 1)];
       var next = pts[Math.min(pts.length - 1, s + 1)];
       var fx = next.x - prev.x, fz = next.z - prev.z;
       var len = Math.hypot(fx, fz) || 1;
       var nx = -fz / len, nz = fx / len;
-      var w = 1.4 + fbm(pts[s].x * 0.05 + 77, pts[s].z * 0.05 + 13, 2) * 3.2;
-      var baseY = meshTop(pts[s].x, pts[s].z);
-      positions.push(pts[s].x + nx * w, baseY + 0.12, pts[s].z + nz * w);
-      positions.push(pts[s].x, baseY + 0.35, pts[s].z);
-      positions.push(pts[s].x - nx * w, baseY + 0.12, pts[s].z - nz * w);
+      var w = 0.9 + fbm(pts[s].x * 0.05 + 77, pts[s].z * 0.05 + 13, 2) * 1.8;
+      // Chaque sommet pose exactement sur la surface affichée du terrain : le ruban
+      // drapé ne peut plus flotter au-dessus des parois ni s'enfoncer dedans.
+      var baseC = meshHeightAt(pts[s].x, pts[s].z);
+      var baseL = meshHeightAt(pts[s].x + nx * w, pts[s].z + nz * w);
+      var baseR = meshHeightAt(pts[s].x - nx * w, pts[s].z - nz * w);
+      positions.push(pts[s].x + nx * w, baseL + 0.08, pts[s].z + nz * w);
+      positions.push(pts[s].x, baseC + 0.28, pts[s].z);
+      positions.push(pts[s].x - nx * w, baseR + 0.08, pts[s].z - nz * w);
       if (s > 0) {
         arc += Math.hypot(pts[s].x - pts[s - 1].x, pts[s].z - pts[s - 1].z);
       }
       var u = arc * 0.06;
       uvs.push(u, 0, u, 0.5, u, 1);
-      var glow = 0.85 + valueNoise(s * 0.6 + i * 31, 4.2) * 0.3;
+      // Le tracé est sous-échantillonné 3 fois : s / 3 garde la fréquence spatiale
+      // des taches lumineuses identique à celle d'avant le ré-échantillonnage.
+      var glow = 0.85 + valueNoise((s / 3) * 0.6 + i * 31, 4.2) * 0.3;
       colors.push(0.8 * glow, 0.14 * glow, 0.03 * glow);
       colors.push(1.0 * glow, 0.62 * glow, 0.16 * glow);
       colors.push(0.8 * glow, 0.14 * glow, 0.03 * glow);
       allPoints.push(pts[s]);
+      // Halo : mêmes sommets que le ruban, plateforme plus large et quasi affleurante.
+      haloPositions.push(pts[s].x + nx * w * 2.6, baseL + 0.03, pts[s].z + nz * w * 2.6);
+      haloPositions.push(pts[s].x, baseC + 0.12, pts[s].z);
+      haloPositions.push(pts[s].x - nx * w * 2.6, baseR + 0.03, pts[s].z - nz * w * 2.6);
+      haloColors.push(0.10 * glow, 0.022 * glow, 0.004 * glow);
+      haloColors.push(0.45 * glow, 0.11 * glow, 0.02 * glow);
+      haloColors.push(0.10 * glow, 0.022 * glow, 0.004 * glow);
     }
     for (s = 0; s < pts.length - 1; s++) {
       var a = s * 3, b = (s + 1) * 3;
@@ -329,6 +473,12 @@ function createLavaRivers(renderer) {
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setIndex(indices);
     group.add(new THREE.Mesh(geo, material));
+    // Le halo partage l'indexation du ruban : même tracé, seuls largeur et teinte changent.
+    var haloGeo = new THREE.BufferGeometry();
+    haloGeo.setAttribute('position', new THREE.Float32BufferAttribute(haloPositions, 3));
+    haloGeo.setAttribute('color', new THREE.Float32BufferAttribute(haloColors, 3));
+    haloGeo.setIndex(indices);
+    group.add(new THREE.Mesh(haloGeo, haloMaterial));
   }
   return { group: group, points: allPoints, rivers: rivers };
 }
@@ -344,6 +494,7 @@ function createLavaAnimator(lavaRivers) {
         river.material.map.offset.x -= delta * LAVA_FLOW_SPEED * river.flowSign;
         river.material.map.offset.y += delta * LAVA_FLOW_SPEED * 0.35 * river.flowSign;
         river.material.color.setRGB(pulse, pulse, pulse);
+        river.haloMaterial.color.setRGB(pulse, pulse, pulse);
       }
     }
   };
@@ -376,6 +527,101 @@ function isBlockedSpot(x, z, riverPoints, margin) {
     if (Math.hypot(x - riverPoints[i].x, z - riverPoints[i].z) < 5 + margin) return true;
   }
   return false;
+}
+
+// Génère la texture de fumée : un halo blanc doux et irrégulier, composé de
+// plusieurs dégradés radiaux superposés, assez flou pour un panache vu de loin.
+function createSmokeTexture() {
+  var rng = makeRng(SEED * 29 + 11);
+  var canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  var ctx = canvas.getContext('2d');
+  for (var i = 0; i < 6; i++) {
+    var cx = 44 + rng() * 40, cy = 44 + rng() * 40, r = 22 + rng() * 20;
+    var grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    grad.addColorStop(0, 'rgba(235,233,230,0.55)');
+    grad.addColorStop(0.6, 'rgba(225,222,218,0.25)');
+    grad.addColorStop(1, 'rgba(220,218,215,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+  }
+  return new THREE.CanvasTexture(canvas);
+}
+
+// Crée les fumerolles : des panaches de vapeur répartis sur le terrain, hors des
+// zones plates et des rivières de lave, comme sur les références visuelles.
+// Chaque panache recycle quelques bouffées qui montent, s'élargissent et fondent.
+function createFumaroles(riverPoints) {
+  var rng = makeRng(SEED * 17 + 23);
+  var texture = createSmokeTexture();
+  var group = new THREE.Group();
+  var plumes = [];
+  var made = 0;
+  var guard = 0;
+  while (made < FUMAROLE_COUNT && guard < FUMAROLE_COUNT * 60) {
+    guard++;
+    var x = (rng() * 2 - 1) * TERRAIN_SIZE * 0.43;
+    var z = (rng() * 2 - 1) * TERRAIN_SIZE * 0.43;
+    if (isBlockedSpot(x, z, riverPoints, 12)) continue;
+    var puffs = [];
+    for (var p = 0; p < SMOKE_PUFFS_PER_PLUME; p++) {
+      var material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false, opacity: 0 });
+      var sprite = new THREE.Sprite(material);
+      group.add(sprite);
+      // Les phases sont décalées d'une bouffée à l'autre pour un flux continu.
+      puffs.push({ sprite: sprite, phase: p / SMOKE_PUFFS_PER_PLUME });
+    }
+    plumes.push({ x: x, z: z, baseY: terrainHeight(x, z) + 1, puffs: puffs, drift: (rng() - 0.5) * 2 });
+    made++;
+  }
+  // Petit éperon rocheux sous chaque panache : la vapeur semble sortir d'un évent.
+  var ventGeo = createRockGeometry(123.4, 0.65);
+  var ventMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, flatShading: true });
+  var vents = new THREE.InstancedMesh(ventGeo, ventMaterial, plumes.length);
+  var ventColliders = [];
+  var matrix = new THREE.Matrix4();
+  var quat = new THREE.Quaternion();
+  var euler = new THREE.Euler();
+  var scale = new THREE.Vector3();
+  var position = new THREE.Vector3();
+  for (var v = 0; v < plumes.length; v++) {
+    var plume = plumes[v];
+    var s = 1.4 + rng() * 1.4;
+    euler.set((rng() - 0.5) * 0.3, rng() * Math.PI * 2, (rng() - 0.5) * 0.3);
+    quat.setFromEuler(euler);
+    scale.set(s * (0.8 + rng() * 0.4), s * (0.5 + rng() * 0.3), s * (0.8 + rng() * 0.4));
+    var span = (ventGeo.maxY - ventGeo.minY) * scale.y;
+    position.set(plume.x, terrainHeight(plume.x, plume.z) - ventGeo.minY * scale.y - span * 0.3, plume.z);
+    matrix.compose(position, quat, scale);
+    vents.setMatrixAt(v, matrix);
+    // Teinte gris sombre légèrement variée pour fondre le rocher dans la plaine.
+    var jv = 0.8 + rng() * 0.4;
+    vents.setColorAt(v, new THREE.Color(0.16 * jv, 0.15 * jv, 0.14 * jv));
+    ventColliders.push({ x: plume.x, z: plume.z, r: Math.max(scale.x, scale.z) * 0.85 });
+  }
+  vents.instanceMatrix.needsUpdate = true;
+  if (vents.instanceColor) vents.instanceColor.needsUpdate = true;
+  group.add(vents);
+  return {
+    group: group,
+    colliders: ventColliders,
+    // Anime chaque bouffée : montée, dérive au vent, expansion et fondu.
+    update: function (delta) {
+      for (var i = 0; i < plumes.length; i++) {
+        var plume = plumes[i];
+        for (var p = 0; p < plume.puffs.length; p++) {
+          var puff = plume.puffs[p];
+          puff.phase += delta / SMOKE_LIFETIME;
+          if (puff.phase >= 1) puff.phase -= 1;
+          var t = puff.phase;
+          puff.sprite.position.set(plume.x + plume.drift * t * 6, plume.baseY + t * SMOKE_RISE_HEIGHT, plume.z);
+          var scale = 3 + t * 14;
+          puff.sprite.scale.set(scale, scale, 1);
+          puff.sprite.material.opacity = 0.35 * Math.sin(t * Math.PI);
+        }
+      }
+    }
+  };
 }
 
 function createRocks(riverPoints) {
@@ -504,18 +750,26 @@ function createRocks(riverPoints) {
 }
 
 function createWorld(scene, renderer) {
-  scene.background = new THREE.Color(SKY_COLOR);
-  scene.fog = new THREE.FogExp2(SKY_COLOR, 0.0011);
+  scene.background = new THREE.Color(SKY_ZENITH);
+  scene.fog = new THREE.FogExp2(SKY_HORIZON, 0.0011);
   scene.add(new THREE.HemisphereLight(0x9fb2c8, 0x1a100a, 0.8));
   var sun = new THREE.DirectionalLight(0xcdd6e2, 1.15);
   sun.position.set(-70, 110, 40);
   scene.add(sun);
+  var skyDome = createSkyDome();
+  scene.add(skyDome);
+  // Les tracés de lave précèdent le terrain : ils creusent les lits dans
+  // terrainHeight, puis les rubans sont construits par-dessus.
+  var lavaPaths = generateLavaPaths();
+  buildLavaCarveGrid(lavaPaths);
   scene.add(createTerrain(renderer));
-  var lava = createLavaRivers(renderer);
+  var lava = createLavaRivers(renderer, lavaPaths);
   scene.add(lava.group);
   var rocks = createRocks(lava.points);
   scene.add(rocks.group);
-  return { lavaRivers: lava.rivers, rockColliders: rocks.colliders };
+  var fumaroles = createFumaroles(lava.points);
+  scene.add(fumaroles.group);
+  return { skyDome: skyDome, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders), fumaroles: fumaroles };
 }
 
 function Player(camera, domElement, rockColliders) {
@@ -595,7 +849,10 @@ try {
   } else {
     var engine = new Engine(document.getElementById('app'));
     var world = createWorld(engine.scene, engine.renderer);
+    // Le dôme de ciel suit la caméra : le joueur ne peut jamais s'en approcher.
+    engine.add({ update: function () { world.skyDome.position.copy(engine.camera.position); } });
     engine.add(createLavaAnimator(world.lavaRivers));
+    engine.add(world.fumaroles);
     var player = new Player(engine.camera, engine.renderer.domElement, world.rockColliders);
     engine.add(player);
     showInfo(HINT_UNLOCKED);
