@@ -7,3 +7,5 @@
 - N’ajoute pas de secrets, de données personnelles ni de code externe non nécessaire.
 - Après une modification, lance `npm run build` si elle touche au code de l’application. Signale clairement toute vérification impossible ou échouée.
 - Ne modifie pas les fichiers générés (`dist/`) ni les dépendances installées (`node_modules/`) à la main.
+- Commentes le code : indiques l'intention du code. Ne paraphrase pas le code.
+- Commentes chaque fonction
