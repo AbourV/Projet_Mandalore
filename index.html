@@ -32,6 +32,9 @@ var TERRAIN_SEGMENTS = 128;
 var ROCK_TEX_REPEAT = 26;
 var ROCK_COUNT = 90;
 var LAVA_RIVER_COUNT = 7;
+var LAVA_FLOW_SPEED = 0.05;
+var LAVA_PULSE_SPEED = 1.7;
+var PLAYER_RADIUS = 0.55;
 var SEED = 1337;
 
 var FLAT_ZONES = [
@@ -211,11 +214,40 @@ function createTerrain(renderer) {
   return new THREE.Mesh(geo, mat);
 }
 
-function createLavaRivers() {
+function createLavaTexture(renderer) {
+  var rng = makeRng(SEED * 13 + 5);
+  var canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  var ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff1dc';
+  ctx.fillRect(0, 0, 256, 256);
+  ctx.globalAlpha = 0.5;
+  for (var i = 0; i < 420; i++) {
+    ctx.fillStyle = i % 3 ? 'rgb(70,20,8)' : 'rgb(30,8,4)';
+    ctx.beginPath();
+    ctx.arc(rng() * 256, rng() * 256, 2 + rng() * 11, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 0.3;
+  for (i = 0; i < 60; i++) {
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(rng() * 256, rng() * 256, 1 + rng() * 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  var texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  texture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
+  return texture;
+}
+
+function createLavaRivers(renderer) {
   var rng = makeRng(424242);
   var allPoints = [];
   var group = new THREE.Group();
-  var material = new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide });
+  var lavaTexture = createLavaTexture(renderer);
+  var rivers = [];
   for (var i = 0; i < LAVA_RIVER_COUNT; i++) {
     var angle = rng() * Math.PI * 2;
     var dist = 60 + rng() * 170;
@@ -235,9 +267,16 @@ function createLavaRivers() {
       pz += Math.sin(dir) * 7;
     }
     if (pts.length < 6) continue;
+    var flowSign = terrainHeight(pts[pts.length - 1].x, pts[pts.length - 1].z) < terrainHeight(pts[0].x, pts[0].z) ? 1 : -1;
+    var riverTexture = lavaTexture.clone();
+    riverTexture.needsUpdate = true;
+    var material = new THREE.MeshBasicMaterial({ map: riverTexture, vertexColors: true, side: THREE.DoubleSide });
+    rivers.push({ material: material, flowSign: flowSign });
     var positions = [];
     var colors = [];
+    var uvs = [];
     var indices = [];
+    var arc = 0;
     for (s = 0; s < pts.length; s++) {
       var prev = pts[Math.max(0, s - 1)];
       var next = pts[Math.min(pts.length - 1, s + 1)];
@@ -249,6 +288,11 @@ function createLavaRivers() {
       positions.push(pts[s].x + nx * w, baseY + 0.12, pts[s].z + nz * w);
       positions.push(pts[s].x, baseY + 0.35, pts[s].z);
       positions.push(pts[s].x - nx * w, baseY + 0.12, pts[s].z - nz * w);
+      if (s > 0) {
+        arc += Math.hypot(pts[s].x - pts[s - 1].x, pts[s].z - pts[s - 1].z);
+      }
+      var u = arc * 0.06;
+      uvs.push(u, 0, u, 0.5, u, 1);
       var glow = 0.85 + valueNoise(s * 0.6 + i * 31, 4.2) * 0.3;
       colors.push(0.8 * glow, 0.14 * glow, 0.03 * glow);
       colors.push(1.0 * glow, 0.62 * glow, 0.16 * glow);
@@ -262,10 +306,27 @@ function createLavaRivers() {
     var geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setIndex(indices);
     group.add(new THREE.Mesh(geo, material));
   }
-  return { group: group, points: allPoints };
+  return { group: group, points: allPoints, rivers: rivers };
+}
+
+function createLavaAnimator(lavaRivers) {
+  var phase = 0;
+  return {
+    update: function (delta) {
+      phase += delta;
+      var pulse = 1 + Math.sin(phase * LAVA_PULSE_SPEED) * 0.08;
+      for (var i = 0; i < lavaRivers.length; i++) {
+        var river = lavaRivers[i];
+        river.material.map.offset.x -= delta * LAVA_FLOW_SPEED * river.flowSign;
+        river.material.map.offset.y += delta * LAVA_FLOW_SPEED * 0.35 * river.flowSign;
+        river.material.color.setRGB(pulse, pulse, pulse);
+      }
+    }
+  };
 }
 
 function createRocks(riverPoints) {
@@ -279,6 +340,7 @@ function createRocks(riverPoints) {
   geo.computeVertexNormals();
   var mat = new THREE.MeshStandardMaterial({ color: 0x171310, roughness: 1, metalness: 0, flatShading: true });
   var mesh = new THREE.InstancedMesh(geo, mat, ROCK_COUNT);
+  var colliders = [];
   var matrix = new THREE.Matrix4();
   var quat = new THREE.Quaternion();
   var euler = new THREE.Euler();
@@ -309,11 +371,12 @@ function createRocks(riverPoints) {
     position.set(x, meshTop(x, z) + scale.y * 0.15, z);
     matrix.compose(position, quat, scale);
     mesh.setMatrixAt(placed, matrix);
+    colliders.push({ x: x, z: z, r: Math.max(scale.x, scale.z) * 0.9 });
     placed++;
   }
   mesh.count = placed;
   mesh.instanceMatrix.needsUpdate = true;
-  return mesh;
+  return { mesh: mesh, colliders: colliders };
 }
 
 function createWorld(scene, renderer) {
@@ -324,14 +387,17 @@ function createWorld(scene, renderer) {
   sun.position.set(-70, 110, 40);
   scene.add(sun);
   scene.add(createTerrain(renderer));
-  var lava = createLavaRivers();
+  var lava = createLavaRivers(renderer);
   scene.add(lava.group);
-  scene.add(createRocks(lava.points));
+  var rocks = createRocks(lava.points);
+  scene.add(rocks.mesh);
+  return { lavaRivers: lava.rivers, rockColliders: rocks.colliders };
 }
 
-function Player(camera, domElement) {
+function Player(camera, domElement, rockColliders) {
   this.camera = camera;
   this.domElement = domElement;
+  this.rockColliders = rockColliders || [];
   this.keys = {};
   this.isLocked = false;
   this.yaw = 0;
@@ -375,6 +441,17 @@ Player.prototype.update = function (delta) {
     this.position.x = Math.max(-GROUND_LIMIT, Math.min(GROUND_LIMIT, this.position.x));
     this.position.z = Math.max(-GROUND_LIMIT, Math.min(GROUND_LIMIT, this.position.z));
   }
+  for (var c = 0; c < this.rockColliders.length; c++) {
+    var rock = this.rockColliders[c];
+    var rdx = this.position.x - rock.x;
+    var rdz = this.position.z - rock.z;
+    var dist = Math.hypot(rdx, rdz);
+    var minDist = rock.r + PLAYER_RADIUS;
+    if (dist < minDist && dist > 0.0001) {
+      this.position.x = rock.x + (rdx / dist) * minDist;
+      this.position.z = rock.z + (rdz / dist) * minDist;
+    }
+  }
   var targetY = terrainHeight(this.position.x, this.position.z) + EYE_HEIGHT;
   this.position.y += (targetY - this.position.y) * Math.min(1, delta * 10);
   this.camera.position.copy(this.position);
@@ -393,8 +470,9 @@ try {
     showInfo('Impossible de charger Three.js depuis le CDN (connexion internet requise).', true);
   } else {
     var engine = new Engine(document.getElementById('app'));
-    createWorld(engine.scene, engine.renderer);
-    var player = new Player(engine.camera, engine.renderer.domElement);
+    var world = createWorld(engine.scene, engine.renderer);
+    engine.add(createLavaAnimator(world.lavaRivers));
+    var player = new Player(engine.camera, engine.renderer.domElement, world.rockColliders);
     engine.add(player);
     showInfo(HINT_UNLOCKED);
     engine.start();
