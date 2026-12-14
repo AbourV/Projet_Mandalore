@@ -1656,6 +1656,64 @@ function createTrenchColony() {
   var woodMaterial = new THREE.MeshStandardMaterial({ color: 0x6a563c, roughness: 0.95, metalness: 0 });
   var redClothMaterial = new THREE.MeshStandardMaterial({ map: createStripeTexture(0x8e2f23, 0xb0552f, SEED * 15 + 2), side: THREE.DoubleSide, roughness: 0.95, metalness: 0 });
   var solarMaterial = new THREE.MeshStandardMaterial({ color: 0x18222e, roughness: 0.35, metalness: 0.55 });
+  // Marchandises des étals : défini une fois pour que la fusion ne crée
+  // pas un maillage par étal.
+  var goodsMaterial = new THREE.MeshStandardMaterial({ color: 0xa8622f, roughness: 0.85, metalness: 0 });
+
+  // Réserve de géométrie statique : chaque pièce figée (maisons, coupoles,
+  // caisses, étals...) est cuite en coordonnées monde puis fusionnée en un
+  // seul maillage par matériau. Quelques draw calls au lieu de centaines
+  // d'objets, indispensable pour que la ville tienne sur mobile.
+  var bakedBuckets = [];
+
+  // Cuit une pièce dans la base de son parent (maison, groupe de la colonie) :
+  // la géométrie est clonée, transformée par la matrice composée, et versée
+  // dans la réserve ; l'objet n'est jamais ajouté à la scène.
+  function bakeInto(parent, mesh) {
+    parent.updateMatrix();
+    mesh.updateMatrix();
+    var geo = mesh.geometry.clone();
+    geo.applyMatrix4(new THREE.Matrix4().multiplyMatrices(parent.matrix, mesh.matrix));
+    bakedBuckets.push({ material: mesh.material, geometry: geo });
+  }
+
+  // Vide la réserve : regroupe les géométries par matériau, concatène leurs
+  // attributs (positions, normales, uv, indices décalés) et ajoute un
+  // maillage fusionné par matériau au groupe de la colonie.
+  function flushBakes() {
+    var byMaterial = [];
+    for (var i = 0; i < bakedBuckets.length; i++) {
+      var entry = bakedBuckets[i];
+      var pack = null;
+      for (var m = 0; m < byMaterial.length; m++) {
+        if (byMaterial[m].material === entry.material) { pack = byMaterial[m]; break; }
+      }
+      if (!pack) { pack = { material: entry.material, geometries: [] }; byMaterial.push(pack); }
+      pack.geometries.push(entry.geometry);
+    }
+    for (m = 0; m < byMaterial.length; m++) {
+      pack = byMaterial[m];
+      var positions = [], normals = [], uvs = [], indices = [], offset = 0;
+      for (var g = 0; g < pack.geometries.length; g++) {
+        var geo = pack.geometries[g];
+        var pa = geo.attributes.position, na = geo.attributes.normal, ua = geo.attributes.uv;
+        for (var v = 0; v < pa.count; v++) {
+          positions.push(pa.getX(v), pa.getY(v), pa.getZ(v));
+          normals.push(na.getX(v), na.getY(v), na.getZ(v));
+          uvs.push(ua.getX(v), ua.getY(v));
+        }
+        var index = geo.index;
+        for (var t = 0; t < index.count; t++) indices.push(index.getX(t) + offset);
+        offset += pa.count;
+      }
+      var merged = new THREE.BufferGeometry();
+      merged.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+      merged.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+      merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+      merged.setIndex(indices);
+      group.add(new THREE.Mesh(merged, pack.material));
+    }
+  }
 
   // Point du lit à la position longitudinale t (0..1), interpolé le long de
   // la polyline du chenal.
@@ -1711,10 +1769,10 @@ function createTrenchColony() {
     var ground = terrainHeight(x, z);
     var pillar = new THREE.Mesh(new THREE.BoxGeometry(2.4, h, 2.4), stoneMaterial);
     pillar.position.set(x, ground + h / 2 - 0.4, z);
-    group.add(pillar);
+    bakeInto(group, pillar);
     var cap = new THREE.Mesh(new THREE.BoxGeometry(3, 0.6, 3), stoneMaterial);
     cap.position.set(x, ground + h - 0.3, z);
-    group.add(cap);
+    bakeInto(group, cap);
     colliders.push({ x: x, z: z, r: 1.8 });
   }
 
@@ -1763,46 +1821,51 @@ function createTrenchColony() {
     // Profondeur d'enfouissement effective : la maison s'enfonce de h*bury,
     // sans jamais entamer le passage de porte (2 m) sous le niveau du sol.
     var sill = Math.min(h * bury, h - 2.4);
+    // Transformation monde de la maison, posée d'entrée : toutes les pièces
+    // sont cuites directement dans cette base, sans objet intermédiaire.
     var house = new THREE.Group();
+    house.position.set(x, ground - sill, z);
+    // La façade (côté -z local) est tournée vers le lit : direction opposée
+    // au décalage qui a mené la maison sur sa berge.
+    house.rotation.y = Math.atan2(-side * n.x, side * n.z);
     var body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), sandMaterial);
     body.position.y = h / 2;
-    house.add(body);
+    bakeInto(house, body);
     // Socle-fondation : débordant et prolongé bien plus bas que le plancher,
     // il suit le terrain en pente (échantillonné au seul centre de la maison)
     // sans laisser flotter les bords ; le haut reste à la même hauteur.
     var skirtDepth = 3;
     var plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, sill + 0.6 + skirtDepth, d + 0.35), stoneMaterial);
     plinth.position.y = sill + 0.4 - (sill + 0.6 + skirtDepth) / 2;
-    house.add(plinth);
+    bakeInto(house, plinth);
     var roof = new THREE.Mesh(new THREE.BoxGeometry(w + 1, 0.4, d + 1), stoneMaterial);
     roof.position.y = h + 0.2;
-    house.add(roof);
+    bakeInto(house, roof);
     var door = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2, 0.3), metalMaterial);
     door.position.set(0, sill + 1.0, -d / 2 - 0.12);
-    house.add(door);
+    bakeInto(house, door);
     for (var win = 0; win < 2; win++) {
       var light = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.6, 0.2), windowMaterial);
       light.position.set(win ? w * 0.28 : -w * 0.28, sill + 1.45, -d / 2 - 0.1);
-      house.add(light);
+      bakeInto(house, light);
     }
     var mast = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 2.2, 5), metalMaterial);
     mast.position.set(w * 0.25, h + 1.3, d * 0.2);
-    house.add(mast);
+    bakeInto(house, mast);
     // Garnissage tiré au sort : auvent de toile devant la porte, lampe de
     // façade, coupole de toit — chaque maison diffère de sa voisine.
     if (rng() < 0.85) {
       var awningWidth = 2.7 + rng() * 0.9;
-      var awningGroup = new THREE.Group();
       // Barre de fixation horizontale contre la façade, au-dessus de la porte.
       var bar = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, awningWidth + 0.4, 6), woodMaterial);
       bar.rotation.z = Math.PI / 2;
       bar.position.set(0, sill + 2.25, -d / 2 - 0.16);
-      awningGroup.add(bar);
+      bakeInto(house, bar);
       // Toile inclinée tendue depuis la barre vers la rue.
       var slope = new THREE.Mesh(new THREE.PlaneGeometry(awningWidth, 1.5), redClothMaterial);
       slope.rotation.x = -Math.PI / 2 + 0.55;
       slope.position.set(0, sill + 1.85, -d / 2 - 0.85);
-      awningGroup.add(slope);
+      bakeInto(house, slope);
       // Valance festonné : bandeau de toile découpé en scallops qui pend du
       // bord avant de la toile, comme les auvents des références.
       for (var sc = 0; sc < 4; sc++) {
@@ -1812,26 +1875,25 @@ function createTrenchColony() {
           sill + 1.22,
           -d / 2 - 1.48
         );
-        awningGroup.add(scallop);
+        bakeInto(house, scallop);
       }
       // Poteaux porteurs plantés au sol devant la façade, qui soutiennent le
       // bord libre de la toile.
       for (var ap = 0; ap < 2; ap++) {
         var awningPole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.055, 1.7, 6), woodMaterial);
         awningPole.position.set(ap ? awningWidth * 0.42 : -awningWidth * 0.42, sill + 0.65, -d / 2 - 1.42);
-        awningGroup.add(awningPole);
+        bakeInto(house, awningPole);
       }
-      house.add(awningGroup);
     }
     if (rng() < 0.65) {
       var lamp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.3, 0.14), windowMaterial);
       lamp.position.set(w * 0.32, sill + 1.85, -d / 2 - 0.1);
-      house.add(lamp);
+      bakeInto(house, lamp);
     }
     if (rng() < 0.4) {
       var dome = new THREE.Mesh(new THREE.SphereGeometry(1 + rng() * 1.1, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), sandMaterial);
       dome.position.set((rng() - 0.5) * w * 0.4, h + 0.4, (rng() - 0.5) * d * 0.4);
-      house.add(dome);
+      bakeInto(house, dome);
     }
     // Étage en terrasse : certaines maisons gagnent un niveau plus étroit
     // coiffé de son propre toit en débord, comme les toitures étagées des
@@ -1840,19 +1902,14 @@ function createTrenchColony() {
       var upperWidth = w * (0.55 + rng() * 0.3);
       var upper = new THREE.Mesh(new THREE.BoxGeometry(upperWidth, 2, d * 0.6), sandMaterial);
       upper.position.set(-w * 0.15, h + 1.2, d * 0.05);
-      house.add(upper);
+      bakeInto(house, upper);
       var upperRoof = new THREE.Mesh(new THREE.BoxGeometry(upperWidth + 0.6, 0.35, d * 0.6 + 0.6), stoneMaterial);
       upperRoof.position.set(-w * 0.15, h + 2.35, d * 0.05);
-      house.add(upperRoof);
+      bakeInto(house, upperRoof);
       var upperWindow = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.5, 0.2), windowMaterial);
       upperWindow.position.set(0, h + 1.2, -d * 0.25 - 0.1);
-      house.add(upperWindow);
+      bakeInto(house, upperWindow);
     }
-    house.position.set(x, ground - sill, z);
-    // La façade (côté -z local) est tournée vers le lit : direction opposée
-    // au décalage qui a mené la maison sur sa berge.
-    house.rotation.y = Math.atan2(-side * n.x, side * n.z);
-    group.add(house);
     colliders.push({ x: x, z: z, r: Math.max(w, d) * 0.6 });
   }
 
@@ -1864,7 +1921,7 @@ function createTrenchColony() {
     var z = p.z + n.z * side * offset;
     var dome = new THREE.Mesh(new THREE.SphereGeometry(radius, 18, 9, 0, Math.PI * 2, 0, Math.PI / 2), sandMaterial);
     dome.position.set(x, terrainHeight(x, z) - radius * 0.25, z);
-    group.add(dome);
+    bakeInto(group, dome);
     colliders.push({ x: x, z: z, r: radius * 0.95 });
   }
 
@@ -1911,33 +1968,33 @@ function createTrenchColony() {
     var x = p.x + n.x * side * offset;
     var z = p.z + n.z * side * offset;
     var y = terrainHeight(x, z);
+    // Transformation monde posée d'entrée : les pièces sont cuites dans la
+    // base de l'étal, comme celles des maisons.
     var stall = new THREE.Group();
+    stall.position.set(x, y, z);
+    // La toile est alignée sur la rue : l'axe local x suit la tangente du lit.
+    var tangent = { x: -n.z, z: n.x };
+    stall.rotation.y = Math.atan2(-tangent.z, tangent.x);
     for (var m = 0; m < 2; m++) {
       var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 2.6, 6), metalMaterial);
       pole.position.set(m ? 1.2 : -1.2, 1.3, 0);
-      stall.add(pole);
+      bakeInto(stall, pole);
     }
     var cloth = new THREE.Mesh(new THREE.PlaneGeometry(3, 2.1), redClothMaterial);
     cloth.rotation.x = -Math.PI / 2 + 0.35;
     cloth.position.y = 2.55;
-    stall.add(cloth);
+    bakeInto(stall, cloth);
     var table = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 1.2), woodMaterial);
     table.position.y = 0.95;
-    stall.add(table);
+    bakeInto(stall, table);
     // Marchandises : fruits ronds et paquetages carrés sur la table.
-    var goodsMaterial = new THREE.MeshStandardMaterial({ color: 0xa8622f, roughness: 0.85, metalness: 0 });
     for (var g = 0; g < 3; g++) {
       var good = g % 2
         ? new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), goodsMaterial)
         : new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.2, 0.26), whiteMaterial);
       good.position.set(-0.7 + g * 0.6, 1.12 + (g % 2 ? 0.1 : 0.14), 0);
-      stall.add(good);
+      bakeInto(stall, good);
     }
-    stall.position.set(x, y, z);
-    // La toile est alignée sur la rue : l'axe local x suit la tangente du lit.
-    var tangent = { x: -n.z, z: n.x };
-    stall.rotation.y = Math.atan2(-tangent.z, tangent.x);
-    group.add(stall);
     colliders.push({ x: x, z: z, r: 1.6 });
   }
 
@@ -1945,7 +2002,7 @@ function createTrenchColony() {
   function addBarrel(x, z) {
     var barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 0.9, 10), metalMaterial);
     barrel.position.set(x, terrainHeight(x, z) + 0.45, z);
-    group.add(barrel);
+    bakeInto(group, barrel);
     colliders.push({ x: x, z: z, r: 0.55 });
   }
 
@@ -1962,11 +2019,11 @@ function createTrenchColony() {
       var gy = terrainHeight(ends[e][0], ends[e][1]);
       var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 4.6, 6), metalMaterial);
       pole.position.set(ends[e][0], gy + 2.3, ends[e][1]);
-      group.add(pole);
+      bakeInto(group, pole);
       var arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 1.4), metalMaterial);
       arm.position.set(ends[e][0], gy + 4.4, ends[e][1]);
       arm.rotation.y = Math.atan2(n.x, n.z);
-      group.add(arm);
+      bakeInto(group, arm);
       colliders.push({ x: ends[e][0], z: ends[e][1], r: 0.45 });
     }
     var ya = terrainHeight(ax, az) + 4.5, yb = terrainHeight(bx, bz) + 4.5;
@@ -1975,7 +2032,7 @@ function createTrenchColony() {
       new THREE.Vector3(p.x, Math.min(ya, yb) - sag, p.z),
       new THREE.Vector3(bx, yb, bz)
     );
-    group.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.04, 5), metalMaterial));
+    bakeInto(group, new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.04, 5), metalMaterial));
     for (var f = 0; f < 5; f++) {
       var point = curve.getPoint(0.2 + f * 0.15);
       var pennant = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.9), redClothMaterial);
@@ -1993,10 +2050,10 @@ function createTrenchColony() {
     var y = terrainHeight(x, z);
     var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, 3.4, 6), metalMaterial);
     pole.position.set(x, y + 1.7, z);
-    group.add(pole);
+    bakeInto(group, pole);
     var globe = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 8), windowMaterial);
     globe.position.set(x, y + 3.6, z);
-    group.add(globe);
+    bakeInto(group, globe);
     colliders.push({ x: x, z: z, r: 0.4 });
   }
 
@@ -2008,11 +2065,11 @@ function createTrenchColony() {
     var crate = new THREE.Mesh(new THREE.BoxGeometry(size, size * 0.8, size), woodMaterial);
     crate.position.set(x, y + size * 0.4 + lift, z);
     crate.rotation.y = rot;
-    group.add(crate);
+    bakeInto(group, crate);
     var band = new THREE.Mesh(new THREE.BoxGeometry(size * 1.02, size * 0.08, size * 1.02), metalMaterial);
     band.position.set(x, y + size * 0.4 + lift, z);
     band.rotation.y = rot;
-    group.add(band);
+    bakeInto(group, band);
     if (!lift) colliders.push({ x: x, z: z, r: size * 0.8 });
   }
 
@@ -2215,11 +2272,68 @@ function createTrenchColony() {
   // Speeder garé sur la plaque d'entrée, à droite de l'arche.
   addParkedSpeeder(7, -46, 0.7);
 
-  // Anime les fanions des câbles : oscillation de lacet déphasée par fanion.
+  // Fusion de toutes les pièces statiques cuites : un maillage par matériau.
+  flushBakes();
+
+  // Fumerolles des levées et lueurs chaudes de la rue.
+  addTrenchFumaroles();
+  addStreetGlow();
+
+  // Fumerolles de la coulée : panaches de vapeur sortant des levées de lave,
+  // comme les évents qui bordent la ville dans la série. Même principe que
+  // les fumerolles de la plaine : des bouffées recyclées qui montent,
+  // s'élargissent et fondent, animées dans update.
+  var smokeTexture = createSmokeTexture();
+  var trenchPlumes = [];
+  function addTrenchFumaroles() {
+    for (var ft = 0.12; ft < 0.88; ft += 0.085) {
+      var fp = trenchPoint(ft), fn = trenchNormal(ft);
+      var fside = Math.round(ft / 0.085) % 2 ? 1 : -1;
+      // Derrière les façades, sur la pente des levées : la vapeur monte
+      // depuis les toits sans envahir la rue.
+      var foff = 14.5 + rng() * 3.5;
+      var fx = fp.x + fn.x * fside * foff, fz = fp.z + fn.z * fside * foff;
+      var puffs = [];
+      for (var pp = 0; pp < SMOKE_PUFFS_PER_PLUME; pp++) {
+        var puffMaterial = new THREE.SpriteMaterial({ map: smokeTexture, transparent: true, depthWrite: false, opacity: 0 });
+        var puffSprite = new THREE.Sprite(puffMaterial);
+        group.add(puffSprite);
+        puffs.push({ sprite: puffSprite, phase: pp / SMOKE_PUFFS_PER_PLUME });
+      }
+      trenchPlumes.push({ x: fx, z: fz, baseY: terrainHeight(fx, fz) + 0.8, drift: (rng() - 0.5) * 2 });
+    }
+  }
+
+  // Lumières chaudes de la rue : deux foyers orangés bas posés près des
+  // lampadaires, qui réchauffent le pavé et les façades au fond de la coulée.
+  function addStreetGlow() {
+    for (var gt = 0.3; gt <= 0.72; gt += 0.42) {
+      var gp = trenchPoint(gt);
+      var glow = new THREE.PointLight(0xff9040, 0.85, 36, 1.4);
+      glow.position.set(gp.x, terrainHeight(gp.x, gp.z) + 4, gp.z);
+      group.add(glow);
+    }
+  }
+
+  // Anime les fanions des câbles : oscillation de lacet déphasée par fanion,
+  // et les bouffées des fumerolles de la coulée.
   function update(delta) {
     clothTime += delta;
     for (var f = 0; f < clothPieces.length; f++) {
       clothPieces[f].rotation.y = clothPieces[f].userData.baseRot + Math.sin(clothTime * 1.4 + f * 1.9) * 0.2;
+    }
+    for (var tp = 0; tp < trenchPlumes.length; tp++) {
+      var plume = trenchPlumes[tp];
+      for (var pp = 0; pp < plume.puffs.length; pp++) {
+        var puff = plume.puffs[pp];
+        puff.phase += delta / SMOKE_LIFETIME;
+        if (puff.phase >= 1) puff.phase -= 1;
+        var t = puff.phase;
+        puff.sprite.position.set(plume.x + plume.drift * t * 6, plume.baseY + t * SMOKE_RISE_HEIGHT, plume.z);
+        var scale = 2 + t * 9;
+        puff.sprite.scale.set(scale, scale, 1);
+        puff.sprite.material.opacity = 0.3 * Math.sin(t * Math.PI);
+      }
     }
   }
 
