@@ -62,13 +62,30 @@ var SMOKE_RISE_HEIGHT = 24;
 var SMOKE_LIFETIME = 9;
 var PLAYER_RADIUS = 0.55;
 var SEED = 1337;
-// Colonie : installée sur la zone plate du spawn (centre 0,-150, hauteur 3),
-// préservée par la génération (ni lave, ni rochers, ni détails).
-var COLONY_CENTER_Z = -150;
-var COLONY_GROUND_Y = 3;
+// Ancienne colonie : relogée sur le plateau ouest du grand massif (zone plate
+// à -550, 500). Tous ses placements sont exprimés en coordonnées locales
+// relatives au centre (COLONY_CENTER_X, COLONY_CENTER_Z), posé sur le sol
+// COLONY_GROUND_Y ; la zone plate correspondante de FLAT_ZONES couvre le même
+// point. Pour la reloger à nouveau, changer ces trois valeurs et la zone plate.
+var COLONY_CENTER_X = -550;
+var COLONY_CENTER_Z = 500;
+var COLONY_GROUND_Y = 28;
 var STREET_WIDTH = 8;
-// Aire de stationnement du speeder : dalle en périphérie est de la colonie.
-var SPEEDER_PAD = { x: 48, z: -215 };
+// Aire de stationnement du speeder : offsets locaux en périphérie est.
+var SPEEDER_PAD = { x: 48, z: -65 };
+
+// Coulée de lave ancienne ayant recouvert une partie de la plaine, dans
+// laquelle est creusée la nouvelle colonie : polyline du lit (coordonnées
+// monde), creusement peu profond à sol large, et bourrelets de lave
+// solidifiée (levées) en bordure, qui retombent vite dans la plaine.
+var TRENCH_POINTS = [[0, -58], [4, -90], [-6, -130], [5, -170], [-5, -210], [0, -250]];
+var TRENCH_CARVE_DEPTH = 2.5;
+var TRENCH_FLOOR_HALF = 10;
+var TRENCH_CARVE_HALF = 24;
+var TRENCH_BANK_HEIGHT = 3.5;
+var TRENCH_BANK_INNER = 10.5;
+var TRENCH_BANK_PLATEAU = 16;
+var TRENCH_BANK_OUTER = 38;
 // Grille des profondeurs de creusement des lits de lave, remplie avant la
 // création du terrain et lue par terrainHeight ; null tant qu'elle n'existe pas.
 var lavaCarveGrid = null;
@@ -164,6 +181,39 @@ function sampleLavaGrid(grid, x, z) {
   return lerp(lerp(grid[i00], grid[i00 + 1], tx), lerp(grid[i00 + LAVA_CARVE_GRID], grid[i00 + LAVA_CARVE_GRID + 1], tx), tz);
 }
 
+// Distance au lit de l'ancienne rivière et position longitudinale (0..1) :
+// parcourt les segments de la polyline du chenal et garde le plus proche.
+// Avant le premier point et après le dernier, t vaut 0 et 1, ce qui annule
+// creusement et berges par les fondus d'extrémité.
+function trenchInfo(x, z) {
+  var best = Infinity, bestT = 0;
+  var segs = TRENCH_POINTS.length - 1;
+  for (var s = 0; s < segs; s++) {
+    var ax = TRENCH_POINTS[s][0], az = TRENCH_POINTS[s][1];
+    var dx = TRENCH_POINTS[s + 1][0] - ax, dz = TRENCH_POINTS[s + 1][1] - az;
+    var len2 = dx * dx + dz * dz;
+    var u = len2 ? ((x - ax) * dx + (z - az) * dz) / len2 : 0;
+    u = Math.max(0, Math.min(1, u));
+    var d = Math.hypot(x - (ax + dx * u), z - (az + dz * u));
+    if (d < best) { best = d; bestT = (s + u) / segs; }
+  }
+  return { dist: best, t: bestT };
+}
+
+// Profil du chenal en un point : creusement du lit (plein au centre, fondu
+// vers les épaulements) et relèvement des berges en collines (montée depuis
+// le bord du sol, plateau, retombée), le tout fondu aux extrémités du tracé
+// pour que le chenal naisse et se perde dans la plaine.
+function trenchProfile(x, z) {
+  var info = trenchInfo(x, z);
+  var ends = smoothstep(0, 0.1, info.t) * smoothstep(1, 0.9, info.t);
+  var carve = TRENCH_CARVE_DEPTH * ends * smoothstep(TRENCH_CARVE_HALF, TRENCH_FLOOR_HALF * 0.9, info.dist);
+  var bank = TRENCH_BANK_HEIGHT * ends
+    * smoothstep(TRENCH_BANK_INNER, TRENCH_BANK_PLATEAU, info.dist)
+    * (1 - smoothstep(TRENCH_BANK_PLATEAU + 8, TRENCH_BANK_OUTER, info.dist));
+  return { carve: carve, bank: bank };
+}
+
 function terrainHeight(x, z) {
   var h = (fbm(x * 0.006, z * 0.006, 4) - 0.5) * 16;
   h += (fbm(x * 0.025 + 31.4, z * 0.025 + 87.2, 3) - 0.5) * 6;
@@ -185,6 +235,12 @@ function terrainHeight(x, z) {
   if (lavaCarveGrid) {
     h -= sampleLavaGrid(lavaCarveGrid, x, z);
   }
+  // Chenal sec de la nouvelle colonie : le lit de l'ancienne rivière est
+  // creusé et ses berges dressées en collines, entre lesquelles la ville
+  // s'installe à moitié enfoncée dans les pentes.
+  var trench = trenchProfile(x, z);
+  h -= trench.carve;
+  h += trench.bank;
   return h;
 }
 
@@ -990,6 +1046,130 @@ function createGroundDetails(riverPoints) {
   return { group: group };
 }
 
+// Texture de paroi métallique : plaques de tôle soudées avec variation de
+// teinte, joints, rivets et coulures d'usure. Remplace les couleurs plates des
+// bâtiments pour donner un relief de surface lisible de près comme de loin.
+function createPanelTexture(baseColor, lineColor, seed) {
+  var rng = makeRng(seed);
+  var canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  var ctx = canvas.getContext('2d');
+  ctx.fillStyle = colorCss(baseColor);
+  ctx.fillRect(0, 0, 256, 256);
+  // Variation par plaque : chaque case de la grille est légèrement éclaircie
+  // ou assombrie, comme des tôles posées à des moments différents.
+  var cells = 4;
+  var cell = 256 / cells;
+  for (var cy = 0; cy < cells; cy++) {
+    for (var cx = 0; cx < cells; cx++) {
+      var v = Math.floor((rng() - 0.5) * 46);
+      ctx.fillStyle = v > 0 ? 'rgba(255,255,255,' + (v / 255) + ')' : 'rgba(0,0,0,' + (-v / 255) + ')';
+      ctx.fillRect(cx * cell, cy * cell, cell, cell);
+    }
+  }
+  // Suie et encrassement : voiles sombres diffus en dégradé radial — la sale
+  // s'accumule en nappes floues plutôt qu'en taches aux bords nets.
+  for (var st = 0; st < 16; st++) {
+    var gx = rng() * 256, gy = rng() * 256, gr = 10 + rng() * 26;
+    var ga = 0.07 + rng() * 0.09;
+    var grad = ctx.createRadialGradient(gx, gy, 0, gx, gy, gr);
+    grad.addColorStop(0, 'rgba(22,20,17,' + ga + ')');
+    grad.addColorStop(1, 'rgba(22,20,17,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(gx - gr, gy - gr, gr * 2, gr * 2);
+  }
+  // Joints de panneaux et rivets aux croisements.
+  ctx.strokeStyle = colorCss(lineColor);
+  ctx.lineWidth = 2;
+  for (var i = 0; i <= cells; i++) {
+    ctx.beginPath(); ctx.moveTo(i * cell, 0); ctx.lineTo(i * cell, 256); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(0, i * cell); ctx.lineTo(256, i * cell); ctx.stroke();
+  }
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  for (cy = 0; cy <= cells; cy++) {
+    for (cx = 0; cx <= cells; cx++) {
+      ctx.beginPath();
+      ctx.arc(cx * cell + 6, cy * cell + 6, 1.8, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+  // Coulures d'usure : traits verticaux sombres partant du haut des façades.
+  ctx.globalAlpha = 0.2;
+  ctx.strokeStyle = colorCss(lineColor);
+  for (i = 0; i < 60; i++) {
+    var sx = rng() * 256, sy = rng() * 140, len = 24 + rng() * 70;
+    ctx.lineWidth = 1 + rng() * 2;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(sx + (rng() - 0.5) * 5, sy + len);
+    ctx.stroke();
+  }
+  ctx.globalAlpha = 1;
+  var texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
+// Texture de pavage : dalles rectangulaires en appareil décalé, teintes
+// variées, joints sombres, taches et auréoles d'usure, pour un sol de colonie
+// piétiné depuis des années plutôt qu'une nappe de couleur unie.
+function createPavingTexture(seed) {
+  var rng = makeRng(seed);
+  var canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  var ctx = canvas.getContext('2d');
+  // Fond = joints sombres : les dalles posées par-dessus laissent voir les
+  // interstices sur leurs bords.
+  ctx.fillStyle = '#4a443b';
+  ctx.fillRect(0, 0, 256, 256);
+  var rows = 5;
+  var rowH = 256 / rows;
+  for (var r = 0; r < rows; r++) {
+    var offset = (r % 2) * 24;
+    for (var c = -1; c < 5; c++) {
+      var v = (rng() - 0.5) * 30;
+      ctx.fillStyle = 'rgb(' + Math.round(118 + v) + ',' + Math.round(109 + v) + ',' + Math.round(95 + v) + ')';
+      ctx.fillRect(c * 64 + offset + 2, r * rowH + 2, 60, rowH - 4);
+    }
+  }
+  // Taches d'usure alternées sombres et claires, dispersées sur toute la tuile.
+  ctx.globalAlpha = 0.14;
+  for (var s = 0; s < 40; s++) {
+    ctx.fillStyle = s % 2 ? '#2a251f' : '#9a8f7d';
+    ctx.beginPath();
+    ctx.arc(rng() * 256, rng() * 256, 4 + rng() * 18, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  var texture = new THREE.CanvasTexture(canvas);
+  texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+  return texture;
+}
+
+// Texture rayée des auvents et fanions : bandes verticales alternées à peine
+// irrégulières, salies de poussière de cendre, pour du tissu tendu en extérieur.
+function createStripeTexture(colorA, colorB, seed) {
+  var rng = makeRng(seed);
+  var canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  var ctx = canvas.getContext('2d');
+  var stripes = 8;
+  var w = 128 / stripes;
+  for (var i = 0; i < stripes; i++) {
+    ctx.fillStyle = i % 2 ? colorCss(colorA) : colorCss(colorB);
+    ctx.fillRect(i * w, 0, w, 128);
+  }
+  ctx.globalAlpha = 0.12;
+  for (var d = 0; d < 26; d++) {
+    ctx.fillStyle = '#4a4034';
+    ctx.beginPath();
+    ctx.arc(rng() * 128, rng() * 128, 3 + rng() * 10, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  return new THREE.CanvasTexture(canvas);
+}
+
 // Construit la colonie sur la zone plate du spawn : habitations en demi-dôme de
 // basalte, hangars, tour de guet, rue principale menant à une place centrale
 // monumentale, ruelles, lanternes et aire de stationnement du speeder. Tous les
@@ -998,17 +1178,42 @@ function createGroundDetails(riverPoints) {
 function createColony() {
   var group = new THREE.Group();
   var colliders = [];
+  // Origine de la colonie dans le monde : tous les bâtiments et colliders sont
+  // décrits en coordonnées locales puis translatés par ce couple.
+  var ox = COLONY_CENTER_X, oz = COLONY_CENTER_Z;
   var groundY = COLONY_GROUND_Y;
+  // Tissus suspendus (fanions du portique) et horloge de leur oscillation.
+  var clothPieces = [];
+  var clothTime = 0;
 
-  // Matériaux partagés : basalte des murs, menuiseries sombres, vitrages
-  // émissifs orange, revêtements de sol et béton de la dalle speeder.
-  var wallMaterial = new THREE.MeshStandardMaterial({ color: 0x45403a, roughness: 1, metalness: 0 });
+  // Matériaux partagés : basalte des murs texturé en panneaux soudés,
+  // menuiseries sombres, vitrages émissifs orange, pavages en dalles, tissus
+  // rayés, bois de caissage et béton de la dalle speeder.
+  var panelTexture = createPanelTexture(0x45403a, 0x241f1b, SEED * 3 + 41);
+  panelTexture.repeat.set(2, 2);
+  var wallMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, map: panelTexture, roughness: 1, metalness: 0 });
   var trimMaterial = new THREE.MeshStandardMaterial({ color: 0x2c2824, roughness: 0.9, metalness: 0.1 });
   var windowMaterial = new THREE.MeshStandardMaterial({ color: 0x201812, emissive: 0xffa860, emissiveIntensity: 1.4, roughness: 0.6 });
-  var streetMaterial = new THREE.MeshStandardMaterial({ color: 0x7d7263, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  var plazaMaterial = new THREE.MeshStandardMaterial({ color: 0x87796a, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  // Pavages : une seule texture de dalles sert à la rue, aux ruelles et à la
+  // place, chacun via un clone avec son propre échelonnage de répétition.
+  var streetPaving = createPavingTexture(SEED * 5 + 13);
+  streetPaving.repeat.set(3, 32);
+  var alleyPaving = streetPaving.clone();
+  alleyPaving.needsUpdate = true;
+  alleyPaving.repeat.set(12, 2.5);
+  var plazaPaving = streetPaving.clone();
+  plazaPaving.needsUpdate = true;
+  plazaPaving.repeat.set(10, 10);
+  var streetMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, map: streetPaving, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  var alleyMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, map: alleyPaving, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  // La place est légèrement plus claire que la rue : la teinte multiplie la
+  // texture et distingue les deux sols sans dupliquer le dessin des dalles.
+  var plazaMaterial = new THREE.MeshStandardMaterial({ color: 0xd9d0c0, map: plazaPaving, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
   var concreteMaterial = new THREE.MeshStandardMaterial({ color: 0x6e6862, roughness: 0.95, metalness: 0 });
   var markingMaterial = new THREE.MeshStandardMaterial({ color: 0xd8d0bf, roughness: 0.9, metalness: 0 });
+  var crateMaterial = new THREE.MeshStandardMaterial({ color: 0x6a563c, roughness: 0.95, metalness: 0 });
+  var stallMaterial = new THREE.MeshStandardMaterial({ map: createStripeTexture(0xb3542f, 0xd8cbb2, SEED * 11 + 3), side: THREE.DoubleSide, roughness: 0.9, metalness: 0 });
+  var bannerMaterial = new THREE.MeshStandardMaterial({ map: createStripeTexture(0x9a3b2b, 0xd8cbb2, SEED * 13 + 9), side: THREE.DoubleSide, roughness: 0.9, metalness: 0 });
 
   // Antenne de toit : mât fin, barreaux croisés décroissants et feu orange
   // émissif au sommet ; posée sur chaque bâtiment de la colonie.
@@ -1037,6 +1242,28 @@ function createColony() {
     var dome = new THREE.Group();
     var shell = new THREE.Mesh(new THREE.SphereGeometry(radius, 20, 10, 0, Math.PI * 2, 0, Math.PI / 2), wallMaterial);
     dome.add(shell);
+    // Jupe de fondation : anneau légèrement plus large qui ancre la coque au
+    // sol et masque la jonction directe coque/terrain.
+    var skirt = new THREE.Mesh(new THREE.CylinderGeometry(radius * 1.04, radius * 1.09, 0.5, 20), trimMaterial);
+    skirt.position.y = 0.25;
+    dome.add(skirt);
+    // Nervures méridiennes : trois arcs qui épousent la coque et cassent la
+    // rondeur lisse du dôme en dessinant des quartiers.
+    for (var rib = 0; rib < 3; rib++) {
+      var arc = new THREE.Mesh(new THREE.TorusGeometry(radius * 1.01, 0.08, 6, 24, Math.PI), trimMaterial);
+      arc.rotation.y = rib * (Math.PI / 3);
+      dome.add(arc);
+    }
+    // Perron devant la porte : marche qui rattrape la hauteur de la jupe.
+    var step = new THREE.Mesh(new THREE.BoxGeometry(1.9, 0.35, 1), concreteMaterial);
+    step.position.set(0, 0.18, radius + 0.35);
+    dome.add(step);
+    // Évent de toit : petit cylindre incliné déporté sur le flanc, il casse la
+    // silhouette parfaitement hémisphérique vue de loin.
+    var vent = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.28, 0.55, 8), trimMaterial);
+    vent.position.set(radius * 0.4, radius * 0.78, radius * 0.2);
+    vent.rotation.z = 0.45;
+    dome.add(vent);
     var door = new THREE.Mesh(new THREE.BoxGeometry(1.2, 1.8, 0.35), trimMaterial);
     door.position.set(0, 0.9, radius * 0.93);
     dome.add(door);
@@ -1068,6 +1295,18 @@ function createColony() {
     var gate = new THREE.Mesh(new THREE.BoxGeometry(w * 0.55, h * 0.7, 0.35), trimMaterial);
     gate.position.set(0, h * 0.35, d / 2 + 0.12);
     hangar.add(gate);
+    // Poteaux de façade : structure verticale qui rythme le grand volume et
+    // encadre le portail.
+    for (var post = 0; post <= 4; post++) {
+      var rib = new THREE.Mesh(new THREE.BoxGeometry(0.2, h, 0.2), trimMaterial);
+      rib.position.set(-w / 2 + (w / 4) * post, h / 2, d / 2 + 0.08);
+      hangar.add(rib);
+    }
+    // Conduite latérale : tuyau industriel courant le long d'un pignon.
+    var pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, d * 0.85, 8), trimMaterial);
+    pipe.rotation.x = Math.PI / 2;
+    pipe.position.set(w / 2 + 0.25, h * 0.4, 0);
+    hangar.add(pipe);
     addAntenna(hangar, w * 0.28, h + h * 0.35 * 0.75, -d * 0.2, 2.4);
     hangar.position.set(x, groundY, z);
     hangar.rotation.y = facing;
@@ -1108,86 +1347,262 @@ function createColony() {
     colliders.push({ x: x, z: z, r: 0.4 });
   }
 
+  // Étal de marché : quatre montants, table sombre, marchandises posées
+  // dessus et auvent rayé en pente ; installe la vie autour du monument.
+  function addStall(x, z, rot) {
+    var stall = new THREE.Group();
+    for (var p = 0; p < 4; p++) {
+      var post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 2.2, 6), trimMaterial);
+      post.position.set(p % 2 ? 0.9 : -0.9, 1.1, p < 2 ? -0.7 : 0.7);
+      stall.add(post);
+    }
+    var table = new THREE.Mesh(new THREE.BoxGeometry(2, 0.1, 1.5), trimMaterial);
+    table.position.y = 0.95;
+    stall.add(table);
+    // Marchandises : pièces géométriques simples, alternance de fruits ronds
+    // et de paquetages carrés pour meubler la table sans la surcharger.
+    var goodsMaterial = new THREE.MeshStandardMaterial({ color: 0xa8622f, roughness: 0.85, metalness: 0 });
+    var goodsMaterialAlt = new THREE.MeshStandardMaterial({ color: 0x8a8172, roughness: 0.9, metalness: 0 });
+    for (var g = 0; g < 4; g++) {
+      var good = g % 2
+        ? new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), goodsMaterial)
+        : new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.2, 0.26), goodsMaterialAlt);
+      good.position.set(-0.7 + g * 0.45, 1.12 + (g % 2 ? 0.1 : 0.14), g % 2 ? 0.25 : -0.2);
+      stall.add(good);
+    }
+    var awning = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.9), stallMaterial);
+    awning.rotation.x = -Math.PI / 2 + 0.22;
+    awning.position.y = 2.25;
+    stall.add(awning);
+    stall.position.set(x, groundY, z);
+    stall.rotation.y = rot;
+    group.add(stall);
+    colliders.push({ x: x, z: z, r: 1.5 });
+  }
+
+  // Caisse de marchandises : cube de bois cerclé de métal, empilable via
+  // stackY ; seules les caisses posées au sol bloquent le joueur.
+  function addCrate(x, z, size, rot, stackY) {
+    var lift = stackY || 0;
+    var crate = new THREE.Mesh(new THREE.BoxGeometry(size, size * 0.8, size), crateMaterial);
+    crate.position.set(x, groundY + size * 0.4 + lift, z);
+    crate.rotation.y = rot;
+    group.add(crate);
+    // Cerclage : bande sombre qui ceinture la caisse à mi-hauteur.
+    var band = new THREE.Mesh(new THREE.BoxGeometry(size * 1.02, size * 0.08, size * 1.02), trimMaterial);
+    band.position.set(x, groundY + size * 0.4 + lift, z);
+    band.rotation.y = rot;
+    group.add(band);
+    if (!lift) colliders.push({ x: x, z: z, r: size * 0.8 });
+  }
+
+  // Banc de la place : assise et dossier de béton sur piètements sombres,
+  // orienté par rot vers le monument qu'il entoure.
+  function addBench(x, z, rot) {
+    var bench = new THREE.Group();
+    var seat = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.12, 0.5), concreteMaterial);
+    seat.position.y = 0.48;
+    bench.add(seat);
+    var back = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.45, 0.08), concreteMaterial);
+    back.position.set(0, 0.78, 0.24);
+    back.rotation.x = -0.15;
+    bench.add(back);
+    for (var l = 0; l < 2; l++) {
+      var leg = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.48, 0.45), trimMaterial);
+      leg.position.set(l ? 0.75 : -0.75, 0.24, 0);
+      bench.add(leg);
+    }
+    bench.position.set(x, groundY, z);
+    bench.rotation.y = rot;
+    group.add(bench);
+    colliders.push({ x: x, z: z, r: 1.1 });
+  }
+
+  // Portique d'entrée de la place : deux poteaux-lanternes reliés par un câble
+  // courbé d'où pendent des fanions rayés, animés par la boucle d'update.
+  function addGateway(x, z, halfSpan) {
+    for (var p = 0; p < 2; p++) {
+      var px = p ? x + halfSpan : x - halfSpan;
+      var post = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.16, 4.6, 8), trimMaterial);
+      post.position.set(px, groundY + 2.3, z);
+      group.add(post);
+      var globe = new THREE.Mesh(new THREE.SphereGeometry(0.22, 10, 8), windowMaterial);
+      globe.position.set(px, groundY + 4.75, z);
+      group.add(globe);
+      colliders.push({ x: px, z: z, r: 0.4 });
+    }
+    // Câble en courbe quadratique : le ventre au centre imite la tension réelle.
+    var top = groundY + 4.6;
+    var curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(x - halfSpan, top, z),
+      new THREE.Vector3(x, top - 0.9, z),
+      new THREE.Vector3(x + halfSpan, top, z)
+    );
+    var cable = new THREE.Mesh(new THREE.TubeGeometry(curve, 20, 0.035, 5), trimMaterial);
+    group.add(cable);
+    // Fanions suspendus au câble, déphasés pour ondoyer de façon désordonnée.
+    for (var f = 0; f < 3; f++) {
+      var t = 0.3 + f * 0.2;
+      var point = curve.getPoint(t);
+      var pennant = new THREE.Mesh(new THREE.PlaneGeometry(0.55, 0.8), bannerMaterial);
+      pennant.position.set(point.x, point.y - 0.42, point.z);
+      pennant.userData.baseRot = (f - 1) * 0.4;
+      pennant.rotation.y = pennant.userData.baseRot;
+      group.add(pennant);
+      clothPieces.push(pennant);
+    }
+  }
+
+  // Speeder de sport garé sur sa dalle : fuseau central, nez effilé entre deux
+  // bras directeurs, selle, guidon, turbines arrière et patins au sol.
+  function addSpeeder(x, z, rot) {
+    var speeder = new THREE.Group();
+    var hullMaterial = new THREE.MeshStandardMaterial({ color: 0x9a3b2b, roughness: 0.55, metalness: 0.35 });
+    var hull = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.42, 2.1), hullMaterial);
+    hull.position.y = 1.02;
+    speeder.add(hull);
+    var nose = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.8, 4), hullMaterial);
+    nose.rotation.x = -Math.PI / 2;
+    nose.position.set(0, 1.02, -1.4);
+    speeder.add(nose);
+    for (var pr = 0; pr < 2; pr++) {
+      var prong = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 1.2), trimMaterial);
+      prong.position.set(pr ? 0.3 : -0.3, 1.0, -1.75);
+      speeder.add(prong);
+    }
+    var seat = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.8), trimMaterial);
+    seat.position.set(0, 1.32, 0.35);
+    speeder.add(seat);
+    var handlebar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.75, 6), trimMaterial);
+    handlebar.rotation.z = Math.PI / 2;
+    handlebar.position.set(0, 1.3, -0.75);
+    speeder.add(handlebar);
+    // Turbines arrière : deux cylindres alignés dans l'axe de poussée.
+    for (var en = 0; en < 2; en++) {
+      var engine = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.2, 0.6, 8), trimMaterial);
+      engine.rotation.x = Math.PI / 2;
+      engine.position.set(en ? 0.2 : -0.2, 1.02, 1.3);
+      speeder.add(engine);
+    }
+    // Patins : plaques plates qui posent le speeder sur la dalle, le nez vers
+    // la sortie est de la colonie.
+    for (var sk = 0; sk < 2; sk++) {
+      var skid = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 1.4), trimMaterial);
+      skid.position.set(sk ? 0.32 : -0.32, 0.03, 0.1);
+      speeder.add(skid);
+    }
+    speeder.position.set(x, groundY + 0.3, z);
+    speeder.rotation.y = rot;
+    group.add(speeder);
+    colliders.push({ x: x, z: z, r: 1.1 });
+  }
+
   // Sols : rue principale nord-sud, place centrale circulaire et deux ruelles
   // est-ouest ; simples nappes posées sur la plaine, décalées en hauteur et
   // avec polygonOffset pour éviter le z-fighting avec le terrain.
   var street = new THREE.Mesh(new THREE.PlaneGeometry(STREET_WIDTH, 180), streetMaterial);
   street.rotation.x = -Math.PI / 2;
-  street.position.set(0, groundY + 0.04, COLONY_CENTER_Z);
+  street.position.set(ox, groundY + 0.04, oz);
   group.add(street);
   var plaza = new THREE.Mesh(new THREE.CircleGeometry(15, 40), plazaMaterial);
   plaza.rotation.x = -Math.PI / 2;
-  plaza.position.set(0, groundY + 0.07, COLONY_CENTER_Z);
+  plaza.position.set(ox, groundY + 0.07, oz);
   group.add(plaza);
   var alleyGeometry = new THREE.PlaneGeometry(30, 6);
-  var alleyWest = new THREE.Mesh(alleyGeometry, streetMaterial);
+  var alleyWest = new THREE.Mesh(alleyGeometry, alleyMaterial);
   alleyWest.rotation.x = -Math.PI / 2;
-  alleyWest.position.set(19, groundY + 0.05, -172);
+  alleyWest.position.set(ox + 19, groundY + 0.05, oz - 22);
   group.add(alleyWest);
-  var alleyEast = new THREE.Mesh(alleyGeometry, streetMaterial);
+  var alleyEast = new THREE.Mesh(alleyGeometry, alleyMaterial);
   alleyEast.rotation.x = -Math.PI / 2;
-  alleyEast.position.set(-19, groundY + 0.05, -166);
+  alleyEast.position.set(ox - 19, groundY + 0.05, oz - 16);
   group.add(alleyEast);
 
   // Monument de la place : dalle circulaire, obélisque effilé et feu de
   // balise au sommet, cœur de la vie de la colonie.
   var dais = new THREE.Mesh(new THREE.CylinderGeometry(4.5, 4.8, 0.5, 24), concreteMaterial);
-  dais.position.set(0, groundY + 0.25, COLONY_CENTER_Z);
+  dais.position.set(ox, groundY + 0.25, oz);
   group.add(dais);
   var obelisk = new THREE.Mesh(new THREE.CylinderGeometry(0.3, 0.55, 4.6, 4), trimMaterial);
-  obelisk.position.set(0, groundY + 2.8, COLONY_CENTER_Z);
+  obelisk.position.set(ox, groundY + 2.8, oz);
   group.add(obelisk);
   var beacon = new THREE.Mesh(new THREE.SphereGeometry(0.24, 8, 6), windowMaterial);
-  beacon.position.set(0, groundY + 5.2, COLONY_CENTER_Z);
+  beacon.position.set(ox, groundY + 5.2, oz);
   group.add(beacon);
-  colliders.push({ x: 0, z: COLONY_CENTER_Z, r: 5.1 });
+  colliders.push({ x: ox, z: oz, r: 5.1 });
 
   // Habitants : dômes alignés de façon irrégulière de part et d'autre de la
   // rue, portes tournées vers elle, plus deux dômes au sud de la place.
+  // Coordonnées locales relatives au centre de la colonie.
   var domes = [
-    [20, -84, 5, -Math.PI / 2],
-    [28, -112, 4.4, -Math.PI / 2],
-    [36, -140, 5.2, -Math.PI / 2],
-    [24, -190, 5.4, -Math.PI / 2],
-    [-20, -80, 4.5, Math.PI / 2],
-    [-27, -106, 5.5, Math.PI / 2],
-    [-35, -134, 4.2, Math.PI / 2],
-    [-22, -186, 5, Math.PI / 2],
-    [14, -212, 4, 0],
-    [-12, -218, 4, 0]
+    [20, 66, 5, -Math.PI / 2],
+    [28, 38, 4.4, -Math.PI / 2],
+    [36, 10, 5.2, -Math.PI / 2],
+    [24, -40, 5.4, -Math.PI / 2],
+    [-20, 70, 4.5, Math.PI / 2],
+    [-27, 44, 5.5, Math.PI / 2],
+    [-35, 16, 4.2, Math.PI / 2],
+    [-22, -36, 5, Math.PI / 2],
+    [14, -62, 4, 0],
+    [-12, -68, 4, 0]
   ];
   for (var i = 0; i < domes.length; i++) {
-    addDome(domes[i][0], domes[i][1], domes[i][2], domes[i][3]);
+    addDome(ox + domes[i][0], oz + domes[i][1], domes[i][2], domes[i][3]);
   }
 
   // Hangars : un au nord-est près du quartier, un à l'ouest côté dalle speeder.
-  addHangar(-31, -156, 14, 10, 5, Math.PI / 2);
-  addHangar(30, -224, 12, 9, 4.5, -Math.PI / 2);
-  addTower(-14, -145);
+  addHangar(ox - 31, oz - 6, 14, 10, 5, Math.PI / 2);
+  addHangar(ox + 30, oz - 74, 12, 9, 4.5, -Math.PI / 2);
+  addTower(ox - 14, oz + 5);
 
   // Lanternes alternées le long de la rue principale.
-  var lanternSpots = [[5.5, -78], [-5.5, -100], [5.5, -122], [-5.5, -178], [5.5, -200], [-5.5, -226]];
+  var lanternSpots = [[5.5, 72], [-5.5, 50], [5.5, 28], [-5.5, -28], [5.5, -50], [-5.5, -76]];
   for (var l = 0; l < lanternSpots.length; l++) {
-    addLantern(lanternSpots[l][0], lanternSpots[l][1]);
+    addLantern(ox + lanternSpots[l][0], oz + lanternSpots[l][1]);
   }
+
+  // Portique d'entrée nord de la place : deux poteaux-lanternes et leurs
+  // fanions signalent le passage de la rue au cœur de la colonie.
+  addGateway(ox, oz + 18, 6.5);
+
+  // Étals de la place : deux commerces de bord de rue autour du monument.
+  addStall(ox + 9.5, oz + 12, -0.6);
+  addStall(ox - 10, oz - 12, 2.4);
+
+  // Bancs en périphérie du monument, chacun tourné vers son centre.
+  addBench(ox + 7.5, oz, Math.PI / 2);
+  addBench(ox - 7.5, oz, -Math.PI / 2);
+  addBench(ox, oz + 7.5, 0);
+  addBench(ox, oz - 7.5, Math.PI);
+
+  // Caisses de marchandises devant les hangars, dont une pile de deux.
+  addCrate(ox - 22, oz - 8, 1.1, 0.4);
+  addCrate(ox - 22, oz - 8, 0.85, 0.9, 0.88);
+  addCrate(ox + 23, oz - 76, 1.2, 0.8);
+  addCrate(ox + 24.4, oz - 74.9, 0.9, 0.2);
+  addCrate(ox + 23, oz - 76, 0.9, 1.7, 0.96);
+
+  // Le speeder est garé au centre de sa dalle, légèrement de biais.
+  addSpeeder(ox + SPEEDER_PAD.x, oz + SPEEDER_PAD.z, 0.6);
 
   // Aire de stationnement du speeder : dalle béton surélevée, cercle et anneau
   // de marquage peints, quatre bornes d'angle à feu émissif. Plateforme
-  // franchissable : pas de collider au centre, le speeder s'y posera.
+  // franchissable : seul le speeder garé au centre porte un collider.
+  var padX = ox + SPEEDER_PAD.x, padZ = oz + SPEEDER_PAD.z;
   var pad = new THREE.Mesh(new THREE.BoxGeometry(16, 0.3, 16), concreteMaterial);
-  pad.position.set(SPEEDER_PAD.x, groundY + 0.15, SPEEDER_PAD.z);
+  pad.position.set(padX, groundY + 0.15, padZ);
   group.add(pad);
   var padRing = new THREE.Mesh(new THREE.RingGeometry(4.6, 5.4, 36), markingMaterial);
   padRing.rotation.x = -Math.PI / 2;
-  padRing.position.set(SPEEDER_PAD.x, groundY + 0.33, SPEEDER_PAD.z);
+  padRing.position.set(padX, groundY + 0.33, padZ);
   group.add(padRing);
   var padSpot = new THREE.Mesh(new THREE.CircleGeometry(1.3, 20), markingMaterial);
   padSpot.rotation.x = -Math.PI / 2;
-  padSpot.position.set(SPEEDER_PAD.x, groundY + 0.33, SPEEDER_PAD.z);
+  padSpot.position.set(padX, groundY + 0.33, padZ);
   group.add(padSpot);
   for (var c = 0; c < 4; c++) {
-    var bx = SPEEDER_PAD.x + (c % 2 ? 7.4 : -7.4);
-    var bz = SPEEDER_PAD.z + (c < 2 ? 7.4 : -7.4);
+    var bx = padX + (c % 2 ? 7.4 : -7.4);
+    var bz = padZ + (c < 2 ? 7.4 : -7.4);
     var post = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.22, 1, 8), trimMaterial);
     post.position.set(bx, groundY + 0.8, bz);
     group.add(post);
@@ -1197,7 +1612,618 @@ function createColony() {
     colliders.push({ x: bx, z: bz, r: 0.35 });
   }
 
-  return { group: group, colliders: colliders };
+  // Anime les fanions du portique : oscillation de lacet déphasée par fanion,
+  // pour que la colonie bouge un peu au vent.
+  function update(delta) {
+    clothTime += delta;
+    for (var f = 0; f < clothPieces.length; f++) {
+      clothPieces[f].rotation.y = clothPieces[f].userData.baseRot + Math.sin(clothTime * 1.4 + f * 1.9) * 0.2;
+    }
+  }
+
+  return { group: group, colliders: colliders, update: update };
+}
+
+// Nouvelle colonie : ville creusée dans le lit asséché de l'ancienne rivière
+// de lave, à moitié enfoncée dans les berges-collines. Entrée monumentale en
+// arche, piliers isolés hérités d'un ancien pont, rue pavée sur le lit,
+// habitations excavées dans les pentes, coupoles sur les crêts, tours de
+// communication blanches, champs solaires, marché aux auvents rouges et
+// câbles à fanions tendus au-dessus du chenal.
+function createTrenchColony() {
+  var group = new THREE.Group();
+  var colliders = [];
+  // Tissus suspendus (fanions des câbles) et horloge de leur oscillation.
+  var clothPieces = [];
+  var clothTime = 0;
+  // Aléa partagé du garnissage : détermine auvents, lampes de façade, coupoles
+  // de toit et antennes de chaque habitation, de façon déterministe.
+  var rng = makeRng(SEED * 19 + 5);
+
+  // Matériaux : grès des façades excavées, pierre plus sombre de l'arche
+  // et des piliers, métal des structures, blanc des tours, vitrages émissifs
+  // chauds, bois de caissage, tissu rouge du marché et cellules solaires.
+  var sandTexture = createPanelTexture(0x837f76, 0x45423c, SEED * 7 + 61);
+  sandTexture.repeat.set(2, 2);
+  // Teinte multipliée grise : les façades rendent pierre sale, pas blanche.
+  var sandMaterial = new THREE.MeshStandardMaterial({ color: 0xb4b1ab, map: sandTexture, roughness: 1, metalness: 0 });
+  var stoneTexture = createPanelTexture(0x6b6862, 0x32302b, SEED * 9 + 77);
+  stoneTexture.repeat.set(2, 2);
+  var stoneMaterial = new THREE.MeshStandardMaterial({ color: 0xa8a5a0, map: stoneTexture, roughness: 1, metalness: 0 });
+  var metalMaterial = new THREE.MeshStandardMaterial({ color: 0x2e2a25, roughness: 0.85, metalness: 0.25 });
+  var whiteMaterial = new THREE.MeshStandardMaterial({ color: 0xd6d0c4, roughness: 0.75, metalness: 0.1 });
+  var windowMaterial = new THREE.MeshStandardMaterial({ color: 0x201812, emissive: 0xffa860, emissiveIntensity: 1.4, roughness: 0.6 });
+  var woodMaterial = new THREE.MeshStandardMaterial({ color: 0x6a563c, roughness: 0.95, metalness: 0 });
+  var redClothMaterial = new THREE.MeshStandardMaterial({ map: createStripeTexture(0x8e2f23, 0xb0552f, SEED * 15 + 2), side: THREE.DoubleSide, roughness: 0.95, metalness: 0 });
+  var solarMaterial = new THREE.MeshStandardMaterial({ color: 0x18222e, roughness: 0.35, metalness: 0.55 });
+
+  // Point du lit à la position longitudinale t (0..1), interpolé le long de
+  // la polyline du chenal.
+  function trenchPoint(t) {
+    var segs = TRENCH_POINTS.length - 1;
+    var s = Math.min(segs - 1, Math.max(0, Math.floor(t * segs)));
+    var f = t * segs - s;
+    var a = TRENCH_POINTS[s], b = TRENCH_POINTS[s + 1];
+    return { x: a[0] + (b[0] - a[0]) * f, z: a[1] + (b[1] - a[1]) * f };
+  }
+
+  // Normale horizontale du lit en t : perpendiculaire à la tangente locale,
+  // elle donne le sens traversier (berges gauche et droite du chenal).
+  function trenchNormal(t) {
+    var segs = TRENCH_POINTS.length - 1;
+    var s = Math.min(segs - 1, Math.max(0, Math.floor(t * segs)));
+    var a = TRENCH_POINTS[s], b = TRENCH_POINTS[s + 1];
+    var dx = b[0] - a[0], dz = b[1] - a[1];
+    var len = Math.hypot(dx, dz) || 1;
+    return { x: -dz / len, z: dx / len };
+  }
+
+  // Arche d'entrée : deux piliers massifs coiffés de chapiteaux et un linteau
+  // légèrement désaxé, surmonté d'un bloc de couronnement décalé ; l'érosion
+  // séculaire d'une porte monumentale, à la manière de la série.
+  function addArch(cx, cz) {
+    var arch = new THREE.Group();
+    for (var s = 0; s < 2; s++) {
+      var px = s ? 13 : -13;
+      var pillar = new THREE.Mesh(new THREE.BoxGeometry(3.6, 12, 3.6), stoneMaterial);
+      pillar.position.set(px, 6, 0);
+      arch.add(pillar);
+      var cap = new THREE.Mesh(new THREE.BoxGeometry(4.4, 1.2, 4.4), stoneMaterial);
+      cap.position.set(px, 12.5, 0);
+      arch.add(cap);
+      colliders.push({ x: cx + px, z: cz, r: 2.6 });
+    }
+    var lintel = new THREE.Mesh(new THREE.BoxGeometry(31, 2.8, 3.4), stoneMaterial);
+    lintel.position.set(0, 14.6, 0);
+    lintel.rotation.z = 0.015;
+    arch.add(lintel);
+    var crown = new THREE.Mesh(new THREE.BoxGeometry(7, 1.4, 3), stoneMaterial);
+    crown.position.set(-3, 16.7, 0);
+    crown.rotation.z = -0.03;
+    arch.add(crown);
+    arch.position.set(cx, terrainHeight(cx, cz), cz);
+    group.add(arch);
+  }
+
+  // Pilier isolé : borne carrée héritée d'un ancien ouvrage du chenal, enfoncée
+  // dans le sol du lit et coiffée d'un chaperon débordant.
+  function addPillar(x, z, h) {
+    var ground = terrainHeight(x, z);
+    var pillar = new THREE.Mesh(new THREE.BoxGeometry(2.4, h, 2.4), stoneMaterial);
+    pillar.position.set(x, ground + h / 2 - 0.4, z);
+    group.add(pillar);
+    var cap = new THREE.Mesh(new THREE.BoxGeometry(3, 0.6, 3), stoneMaterial);
+    cap.position.set(x, ground + h - 0.3, z);
+    group.add(cap);
+    colliders.push({ x: x, z: z, r: 1.8 });
+  }
+
+  // Passerelle enjambant la coulée : dalle de pierre entre les deux fronts
+  // bâtis, portée par deux piliers et bordée de parapets, comme les arches
+  // qui relient les toitures sur les références.
+  function addBridge(t) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var deckY = Math.max(
+      terrainHeight(p.x + n.x * 13, p.z + n.z * 13),
+      terrainHeight(p.x - n.x * 13, p.z - n.z * 13)
+    ) + 5.2;
+    var bridge = new THREE.Group();
+    var deck = new THREE.Mesh(new THREE.BoxGeometry(30, 1, 3.4), stoneMaterial);
+    deck.position.y = 0;
+    bridge.add(deck);
+    for (var par = -1; par <= 1; par += 2) {
+      var rail = new THREE.Mesh(new THREE.BoxGeometry(30, 0.9, 0.3), stoneMaterial);
+      rail.position.set(0, 0.95, par * 1.55);
+      bridge.add(rail);
+    }
+    // Piliers porteurs descendus jusqu'au sol, près des deux berges.
+    for (var leg = -1; leg <= 1; leg += 2) {
+      var lx = p.x + n.x * leg * 11.5, lz = p.z + n.z * leg * 11.5;
+      var ground = terrainHeight(lx, lz);
+      var column = new THREE.Mesh(new THREE.BoxGeometry(2, deckY - ground, 2), stoneMaterial);
+      column.position.set(lx, (deckY + ground) / 2, lz);
+      group.add(column);
+      colliders.push({ x: lx, z: lz, r: 1.5 });
+    }
+    bridge.position.set(p.x, deckY, p.z);
+    // L'axe local x de la dalle suit la normale du chenal pour traverser
+    // la coulée perpendiculairement à la rue.
+    bridge.rotation.y = Math.atan2(-n.z, n.x);
+    group.add(bridge);
+  }
+
+  // Habitation excavée : parallélépipède de grès enfoncé dans la pente de la
+  // berge, toit-terrasse en débord, porte et fenêtres émissives tournées vers
+  // la rue du lit, mât d'antenne sur le toit.
+  function addDugout(t, side, offset, w, h, d, bury) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var x = p.x + n.x * side * offset;
+    var z = p.z + n.z * side * offset;
+    var ground = terrainHeight(x, z);
+    // Profondeur d'enfouissement effective : la maison s'enfonce de h*bury,
+    // sans jamais entamer le passage de porte (2 m) sous le niveau du sol.
+    var sill = Math.min(h * bury, h - 2.4);
+    var house = new THREE.Group();
+    var body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), sandMaterial);
+    body.position.y = h / 2;
+    house.add(body);
+    // Socle-fondation : débordant et prolongé bien plus bas que le plancher,
+    // il suit le terrain en pente (échantillonné au seul centre de la maison)
+    // sans laisser flotter les bords ; le haut reste à la même hauteur.
+    var skirtDepth = 3;
+    var plinth = new THREE.Mesh(new THREE.BoxGeometry(w + 0.35, sill + 0.6 + skirtDepth, d + 0.35), stoneMaterial);
+    plinth.position.y = sill + 0.4 - (sill + 0.6 + skirtDepth) / 2;
+    house.add(plinth);
+    var roof = new THREE.Mesh(new THREE.BoxGeometry(w + 1, 0.4, d + 1), stoneMaterial);
+    roof.position.y = h + 0.2;
+    house.add(roof);
+    var door = new THREE.Mesh(new THREE.BoxGeometry(1.2, 2, 0.3), metalMaterial);
+    door.position.set(0, sill + 1.0, -d / 2 - 0.12);
+    house.add(door);
+    for (var win = 0; win < 2; win++) {
+      var light = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.6, 0.2), windowMaterial);
+      light.position.set(win ? w * 0.28 : -w * 0.28, sill + 1.45, -d / 2 - 0.1);
+      house.add(light);
+    }
+    var mast = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.08, 2.2, 5), metalMaterial);
+    mast.position.set(w * 0.25, h + 1.3, d * 0.2);
+    house.add(mast);
+    // Garnissage tiré au sort : auvent de toile devant la porte, lampe de
+    // façade, coupole de toit — chaque maison diffère de sa voisine.
+    if (rng() < 0.85) {
+      var awningWidth = 2.7 + rng() * 0.9;
+      var awningGroup = new THREE.Group();
+      // Barre de fixation horizontale contre la façade, au-dessus de la porte.
+      var bar = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, awningWidth + 0.4, 6), woodMaterial);
+      bar.rotation.z = Math.PI / 2;
+      bar.position.set(0, sill + 2.25, -d / 2 - 0.16);
+      awningGroup.add(bar);
+      // Toile inclinée tendue depuis la barre vers la rue.
+      var slope = new THREE.Mesh(new THREE.PlaneGeometry(awningWidth, 1.5), redClothMaterial);
+      slope.rotation.x = -Math.PI / 2 + 0.55;
+      slope.position.set(0, sill + 1.85, -d / 2 - 0.85);
+      awningGroup.add(slope);
+      // Valance festonné : bandeau de toile découpé en scallops qui pend du
+      // bord avant de la toile, comme les auvents des références.
+      for (var sc = 0; sc < 4; sc++) {
+        var scallop = new THREE.Mesh(new THREE.PlaneGeometry(awningWidth / 4, 0.45), redClothMaterial);
+        scallop.position.set(
+          -awningWidth / 2 + awningWidth / 8 + sc * awningWidth / 4,
+          sill + 1.22,
+          -d / 2 - 1.48
+        );
+        awningGroup.add(scallop);
+      }
+      // Poteaux porteurs plantés au sol devant la façade, qui soutiennent le
+      // bord libre de la toile.
+      for (var ap = 0; ap < 2; ap++) {
+        var awningPole = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.055, 1.7, 6), woodMaterial);
+        awningPole.position.set(ap ? awningWidth * 0.42 : -awningWidth * 0.42, sill + 0.65, -d / 2 - 1.42);
+        awningGroup.add(awningPole);
+      }
+      house.add(awningGroup);
+    }
+    if (rng() < 0.65) {
+      var lamp = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.3, 0.14), windowMaterial);
+      lamp.position.set(w * 0.32, sill + 1.85, -d / 2 - 0.1);
+      house.add(lamp);
+    }
+    if (rng() < 0.4) {
+      var dome = new THREE.Mesh(new THREE.SphereGeometry(1 + rng() * 1.1, 12, 6, 0, Math.PI * 2, 0, Math.PI / 2), sandMaterial);
+      dome.position.set((rng() - 0.5) * w * 0.4, h + 0.4, (rng() - 0.5) * d * 0.4);
+      house.add(dome);
+    }
+    // Étage en terrasse : certaines maisons gagnent un niveau plus étroit
+    // coiffé de son propre toit en débord, comme les toitures étagées des
+    // références ; il fait saillie au-dessus de la rue.
+    if (rng() < 0.45) {
+      var upperWidth = w * (0.55 + rng() * 0.3);
+      var upper = new THREE.Mesh(new THREE.BoxGeometry(upperWidth, 2, d * 0.6), sandMaterial);
+      upper.position.set(-w * 0.15, h + 1.2, d * 0.05);
+      house.add(upper);
+      var upperRoof = new THREE.Mesh(new THREE.BoxGeometry(upperWidth + 0.6, 0.35, d * 0.6 + 0.6), stoneMaterial);
+      upperRoof.position.set(-w * 0.15, h + 2.35, d * 0.05);
+      house.add(upperRoof);
+      var upperWindow = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.5, 0.2), windowMaterial);
+      upperWindow.position.set(0, h + 1.2, -d * 0.25 - 0.1);
+      house.add(upperWindow);
+    }
+    house.position.set(x, ground - sill, z);
+    // La façade (côté -z local) est tournée vers le lit : direction opposée
+    // au décalage qui a mené la maison sur sa berge.
+    house.rotation.y = Math.atan2(-side * n.x, side * n.z);
+    group.add(house);
+    colliders.push({ x: x, z: z, r: Math.max(w, d) * 0.6 });
+  }
+
+  // Coupole de crêt : demi-dôme de grès posé sur le plateau d'une berge, le
+  // profil des références où les toitures rondes dépassent de la colline.
+  function addCrestDome(t, side, offset, radius) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var x = p.x + n.x * side * offset;
+    var z = p.z + n.z * side * offset;
+    var dome = new THREE.Mesh(new THREE.SphereGeometry(radius, 18, 9, 0, Math.PI * 2, 0, Math.PI / 2), sandMaterial);
+    dome.position.set(x, terrainHeight(x, z) - radius * 0.25, z);
+    group.add(dome);
+    colliders.push({ x: x, z: z, r: radius * 0.95 });
+  }
+
+  // Rue du lit : ruban de pavage drapé sur le sol du chenal, construit comme
+  // les rivières de lave — chaque sommet pose sur la surface réellement
+  // rendue du terrain, donc la rue suit le creux sans flotter ni s'enfoncer.
+  function addTrenchStreet() {
+    var paving = createPavingTexture(SEED * 17 + 29);
+    paving.repeat.set(4, 6);
+    // Teinte légèrement assombrie : le pavé clair plein soleil éblouit sinon.
+    var material = new THREE.MeshStandardMaterial({ color: 0xdad5cb, map: paving, roughness: 1, metalness: 0, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+    var positions = [], uvs = [], indices = [];
+    var steps = 48;
+    var half = TRENCH_FLOOR_HALF - 1;
+    for (var s = 0; s <= steps; s++) {
+      var t = s / steps;
+      var p = trenchPoint(t), n = trenchNormal(t);
+      // Trois fils par section (bords et axe), posés sur le maillage rendu.
+      positions.push(p.x + n.x * half, meshHeightAt(p.x + n.x * half, p.z + n.z * half) + 0.06, p.z + n.z * half);
+      positions.push(p.x, meshHeightAt(p.x, p.z) + 0.08, p.z);
+      positions.push(p.x - n.x * half, meshHeightAt(p.x - n.x * half, p.z - n.z * half) + 0.06, p.z - n.z * half);
+      uvs.push(0, t * 6, 0.5, t * 6, 1, t * 6);
+    }
+    for (s = 0; s < steps; s++) {
+      var a = s * 3, b = (s + 1) * 3;
+      indices.push(a, b, a + 1, a + 1, b, b + 1, a + 1, b + 1, a + 2, a + 2, b + 1, b + 2);
+    }
+    var geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
+    geo.setIndex(indices);
+    group.add(new THREE.Mesh(geo, material));
+    // Plaque d'entrée devant l'arche, où la coulée n'a pas encore commencé.
+    var apron = new THREE.Mesh(new THREE.CircleGeometry(12, 24), material);
+    apron.rotation.x = -Math.PI / 2;
+    apron.position.set(0, terrainHeight(0, -52) + 0.06, -52);
+    group.add(apron);
+  }
+
+  // Étal du marché : deux mâts métalliques, toile rouge tendue en pente et
+  // table de bois ; alignés le long de la rue du lit comme sur les refs.
+  function addMarketStall(t, side, offset) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var x = p.x + n.x * side * offset;
+    var z = p.z + n.z * side * offset;
+    var y = terrainHeight(x, z);
+    var stall = new THREE.Group();
+    for (var m = 0; m < 2; m++) {
+      var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.08, 2.6, 6), metalMaterial);
+      pole.position.set(m ? 1.2 : -1.2, 1.3, 0);
+      stall.add(pole);
+    }
+    var cloth = new THREE.Mesh(new THREE.PlaneGeometry(3, 2.1), redClothMaterial);
+    cloth.rotation.x = -Math.PI / 2 + 0.35;
+    cloth.position.y = 2.55;
+    stall.add(cloth);
+    var table = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 1.2), woodMaterial);
+    table.position.y = 0.95;
+    stall.add(table);
+    // Marchandises : fruits ronds et paquetages carrés sur la table.
+    var goodsMaterial = new THREE.MeshStandardMaterial({ color: 0xa8622f, roughness: 0.85, metalness: 0 });
+    for (var g = 0; g < 3; g++) {
+      var good = g % 2
+        ? new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), goodsMaterial)
+        : new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.2, 0.26), whiteMaterial);
+      good.position.set(-0.7 + g * 0.6, 1.12 + (g % 2 ? 0.1 : 0.14), 0);
+      stall.add(good);
+    }
+    stall.position.set(x, y, z);
+    // La toile est alignée sur la rue : l'axe local x suit la tangente du lit.
+    var tangent = { x: -n.z, z: n.x };
+    stall.rotation.y = Math.atan2(-tangent.z, tangent.x);
+    group.add(stall);
+    colliders.push({ x: x, z: z, r: 1.6 });
+  }
+
+  // Baril : fût métallique cerclé, entassé près des étals et des habitations.
+  function addBarrel(x, z) {
+    var barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.48, 0.9, 10), metalMaterial);
+    barrel.position.set(x, terrainHeight(x, z) + 0.45, z);
+    group.add(barrel);
+    colliders.push({ x: x, z: z, r: 0.55 });
+  }
+
+  // Câble au-dessus de la coulée : deux mâts plantés sur les levées de lave,
+  // caténaire entre leurs têtes, fanions rouges pendus au fil (animés par la
+  // boucle d'update de la colonie).
+  function addCrossCable(t, sag) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var ax = p.x + n.x * 21, az = p.z + n.z * 21;
+    var bx = p.x - n.x * 21, bz = p.z - n.z * 21;
+    // Mâts : poteau et traverse portant le fil, de chaque côté du lit.
+    var ends = [[ax, az], [bx, bz]];
+    for (var e = 0; e < 2; e++) {
+      var gy = terrainHeight(ends[e][0], ends[e][1]);
+      var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.13, 4.6, 6), metalMaterial);
+      pole.position.set(ends[e][0], gy + 2.3, ends[e][1]);
+      group.add(pole);
+      var arm = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 1.4), metalMaterial);
+      arm.position.set(ends[e][0], gy + 4.4, ends[e][1]);
+      arm.rotation.y = Math.atan2(n.x, n.z);
+      group.add(arm);
+      colliders.push({ x: ends[e][0], z: ends[e][1], r: 0.45 });
+    }
+    var ya = terrainHeight(ax, az) + 4.5, yb = terrainHeight(bx, bz) + 4.5;
+    var curve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(ax, ya, az),
+      new THREE.Vector3(p.x, Math.min(ya, yb) - sag, p.z),
+      new THREE.Vector3(bx, yb, bz)
+    );
+    group.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 24, 0.04, 5), metalMaterial));
+    for (var f = 0; f < 5; f++) {
+      var point = curve.getPoint(0.2 + f * 0.15);
+      var pennant = new THREE.Mesh(new THREE.PlaneGeometry(0.6, 0.9), redClothMaterial);
+      pennant.position.set(point.x, point.y - 0.48, point.z);
+      pennant.userData.baseRot = (f - 2) * 0.5;
+      pennant.rotation.y = pennant.userData.baseRot;
+      group.add(pennant);
+      clothPieces.push(pennant);
+    }
+  }
+
+  // Lampadaire du lit : poteau métallique et globe émissif, balisant la rue
+  // sur toute la longueur de la coulée.
+  function addLampPost(x, z) {
+    var y = terrainHeight(x, z);
+    var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.11, 3.4, 6), metalMaterial);
+    pole.position.set(x, y + 1.7, z);
+    group.add(pole);
+    var globe = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 8), windowMaterial);
+    globe.position.set(x, y + 3.6, z);
+    group.add(globe);
+    colliders.push({ x: x, z: z, r: 0.4 });
+  }
+
+  // Caisse de marchandises du marché : cube de bois cerclé, empilable via
+  // stackY ; seules les caisses posées au sol bloquent le joueur.
+  function addCrate(x, z, size, rot, stackY) {
+    var lift = stackY || 0;
+    var y = terrainHeight(x, z);
+    var crate = new THREE.Mesh(new THREE.BoxGeometry(size, size * 0.8, size), woodMaterial);
+    crate.position.set(x, y + size * 0.4 + lift, z);
+    crate.rotation.y = rot;
+    group.add(crate);
+    var band = new THREE.Mesh(new THREE.BoxGeometry(size * 1.02, size * 0.08, size * 1.02), metalMaterial);
+    band.position.set(x, y + size * 0.4 + lift, z);
+    band.rotation.y = rot;
+    group.add(band);
+    if (!lift) colliders.push({ x: x, z: z, r: size * 0.8 });
+  }
+
+  // Tour de communication : socle, mât blanc à passerelles annulaires,
+  // parabole inclinée, barres d'antennes et feu de balise au sommet ; le
+  // repère vertical de la colonie, visible de loin.
+  function addCommTower(x, z) {
+    var tower = new THREE.Group();
+    var base = new THREE.Mesh(new THREE.CylinderGeometry(2.4, 2.8, 1.2, 10), metalMaterial);
+    base.position.y = 0.6;
+    tower.add(base);
+    var mast = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.45, 15, 8), whiteMaterial);
+    mast.position.y = 8.4;
+    tower.add(mast);
+    for (var r = 0; r < 2; r++) {
+      var ring = new THREE.Mesh(new THREE.CylinderGeometry(1.1 - r * 0.25, 1.1 - r * 0.25, 0.35, 10), whiteMaterial);
+      ring.position.y = 5.5 + r * 4.5;
+      tower.add(ring);
+    }
+    var dish = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.7, 0.25, 16), whiteMaterial);
+    dish.position.set(0.9, 12.4, 0);
+    dish.rotation.z = 0.9;
+    tower.add(dish);
+    for (var b = 0; b < 3; b++) {
+      var bar = new THREE.Mesh(new THREE.BoxGeometry(2.2 - b * 0.5, 0.08, 0.08), metalMaterial);
+      bar.position.y = 14 + b * 0.8;
+      tower.add(bar);
+    }
+    var tip = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 6), windowMaterial);
+    tip.position.y = 16.6;
+    tower.add(tip);
+    tower.position.set(x, terrainHeight(x, z), z);
+    group.add(tower);
+    colliders.push({ x: x, z: z, r: 2.9 });
+  }
+
+  // Champ solaire : trois panneaux inclinés vers le soleil sur un châssis
+  // métallique commun, posés à plat sur le sol du lit ou des crêts.
+  function addSolarArray(x, z, rot) {
+    var array = new THREE.Group();
+    var frame = new THREE.Mesh(new THREE.BoxGeometry(13, 0.5, 2.6), metalMaterial);
+    frame.position.y = 0.7;
+    array.add(frame);
+    for (var p = 0; p < 3; p++) {
+      var panel = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.12, 3), solarMaterial);
+      panel.position.set(-4.2 + p * 4.2, 2.1, -0.4);
+      panel.rotation.x = -0.55;
+      array.add(panel);
+      var leg = new THREE.Mesh(new THREE.BoxGeometry(0.15, 1.6, 0.15), metalMaterial);
+      leg.position.set(-4.2 + p * 4.2, 1.4, 0.6);
+      leg.rotation.x = 0.35;
+      array.add(leg);
+    }
+    array.position.set(x, terrainHeight(x, z), z);
+    array.rotation.y = rot;
+    group.add(array);
+    colliders.push({ x: x, z: z, r: 6.5 });
+  }
+
+  // Speeder garé près de l'entrée : fuseau blanc, nez effilé entre deux bras
+  // directeurs, selle, guidon, turbines arrière et patins au sol.
+  function addParkedSpeeder(x, z, rot) {
+    var speeder = new THREE.Group();
+    var hull = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.42, 2.1), whiteMaterial);
+    hull.position.y = 1.02;
+    speeder.add(hull);
+    var nose = new THREE.Mesh(new THREE.ConeGeometry(0.24, 0.8, 4), whiteMaterial);
+    nose.rotation.x = -Math.PI / 2;
+    nose.position.set(0, 1.02, -1.4);
+    speeder.add(nose);
+    for (var pr = 0; pr < 2; pr++) {
+      var prong = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.12, 1.2), metalMaterial);
+      prong.position.set(pr ? 0.3 : -0.3, 1.0, -1.75);
+      speeder.add(prong);
+    }
+    var seat = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.8), metalMaterial);
+    seat.position.set(0, 1.32, 0.35);
+    speeder.add(seat);
+    var handlebar = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.75, 6), metalMaterial);
+    handlebar.rotation.z = Math.PI / 2;
+    handlebar.position.set(0, 1.3, -0.75);
+    speeder.add(handlebar);
+    for (var en = 0; en < 2; en++) {
+      var engine = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.2, 0.6, 8), metalMaterial);
+      engine.rotation.x = Math.PI / 2;
+      engine.position.set(en ? 0.2 : -0.2, 1.02, 1.3);
+      speeder.add(engine);
+    }
+    for (var sk = 0; sk < 2; sk++) {
+      var skid = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.06, 1.4), metalMaterial);
+      skid.position.set(sk ? 0.32 : -0.32, 0.03, 0.1);
+      speeder.add(skid);
+    }
+    speeder.position.set(x, terrainHeight(x, z), z);
+    speeder.rotation.y = rot;
+    group.add(speeder);
+    colliders.push({ x: x, z: z, r: 1.1 });
+  }
+
+  // Rue pavée drapée sur le lit de la coulée.
+  addTrenchStreet();
+
+  // Arche d'entrée au nord, face au spawn du joueur, et seconde arche plus
+  // loin dans la rue : la ville enchaîne les porches monumentaux.
+  addArch(0, -52);
+  addArch(-0.5, -150);
+
+  // Passerelle haute reliant les toitures des deux fronts bâtis.
+  addBridge(0.66);
+
+  // Piliers isolés hérités d'un ancien ouvrage, un peu plus loin dans le lit.
+  var pil = trenchPoint(0.1), pilN = trenchNormal(0.1);
+  addPillar(pil.x + pilN.x * 7.5, pil.z + pilN.z * 7.5, 7);
+  addPillar(pil.x - pilN.x * 7.5, pil.z - pilN.z * 7.5, 7);
+
+  // Longueur totale de la polyline du chenal : convertit une avance en
+  // mètres le long de la rue en pas du paramètre t.
+  var builtLength = 0;
+  for (var seg = 0; seg < TRENCH_POINTS.length - 1; seg++) {
+    builtLength += Math.hypot(TRENCH_POINTS[seg + 1][0] - TRENCH_POINTS[seg][0], TRENCH_POINTS[seg + 1][1] - TRENCH_POINTS[seg][1]);
+  }
+  // Fronts bâtis continus : le long de chaque berge, les maisons sont posées
+  // côte à côte (façades quasi jointives) pour que la rue soit encadrée de
+  // murs bâtis comme sur les références. Le front de rue se cale sur le bord
+  // du lit ; un second front plus épars monte sur la plaine derrière, avec
+  // coupoles et garnissage tirés au sort.
+  for (var side = -1; side <= 1; side += 2) {
+    // Front de rue : maisons accolées le long du bord du lit, faîtes à des
+    // hauteurs variées pour dessiner une skyline découpée.
+    var front = 0.1;
+    while (front < 0.88) {
+      var fw = 5.5 + rng() * 4, fh = 3.2 + rng() * 2.4, fd = 5.5 + rng() * 3;
+      var fOffset = TRENCH_FLOOR_HALF + 1.2 + fd * 0.5 + rng() * 1.5;
+      addDugout(front, side, fOffset, fw, fh, fd, 0.45 + rng() * 0.15);
+      if (rng() < 0.25) addCrestDome(front + 0.015, side, fOffset + 5 + rng() * 5, 1.8 + rng() * 2);
+      // Avance en mètres d'une maison à la suivante, presque collées.
+      front += (fw + 0.5 + rng() * 1) / builtLength;
+    }
+    // Second front sur la plaine : maisons en retrait, plus basses, visibles
+    // par-dessus les toits du front de rue.
+    var back = 0.12;
+    while (back < 0.86) {
+      var bw = 5 + rng() * 3.5, bh = 2.6 + rng() * 1.8, bd = 5 + rng() * 2.5;
+      var bOffset = TRENCH_BANK_PLATEAU + 2.5 + bd * 0.5 + rng() * 4;
+      addDugout(back, side, bOffset, bw, bh, bd, 0.28 + rng() * 0.1);
+      if (rng() < 0.3) addCrestDome(back + 0.02, side, bOffset + 5 + rng() * 5, 2 + rng() * 2);
+      back += (bw + 5 + rng() * 5) / builtLength;
+    }
+  }
+
+  // Tours de communication blanches dominant la plaine, à l'écart des rangées.
+  var tw = trenchPoint(0.42), twN = trenchNormal(0.42);
+  addCommTower(tw.x + twN.x * 42, tw.z + twN.z * 42);
+  var tw2 = trenchPoint(0.74), tw2N = trenchNormal(0.74);
+  addCommTower(tw2.x - tw2N.x * 42, tw2.z - tw2N.z * 42);
+
+  // Champs solaires sur la plaine, à l'écart de la rue et des bâtiments.
+  var sp = trenchPoint(0.55), spN = trenchNormal(0.55);
+  addSolarArray(sp.x + spN.x * 46, sp.z + spN.z * 46, 0.4);
+  var sp2 = trenchPoint(0.86), sp2N = trenchNormal(0.86);
+  addSolarArray(sp2.x + sp2N.x * 44, sp2.z + sp2N.z * 44, -0.3);
+
+  // Encombrement du marché : étals, caisses et barils serrés contre les
+  // façades des deux fronts bâtis, sur toute la longueur de la rue.
+  for (var ct = 0.12; ct < 0.86; ct += 0.032) {
+    var cp = trenchPoint(ct), cn = trenchNormal(ct);
+    var cside = rng() < 0.5 ? 1 : -1;
+    var cdist = 8 + rng() * 2;
+    var cx = cp.x + cn.x * cside * cdist, cz = cp.z + cn.z * cside * cdist;
+    var roll = rng();
+    if (roll < 0.34) {
+      addMarketStall(ct, cside, cdist + 1.2);
+    } else if (roll < 0.7) {
+      addCrate(cx, cz, 0.8 + rng() * 0.5, rng() * 3);
+      if (rng() < 0.4) addCrate(cx + 0.9, cz + 0.3, 0.7 + rng() * 0.4, rng() * 3);
+    } else {
+      addBarrel(cx, cz);
+      if (rng() < 0.4) addBarrel(cx + 0.9, cz + rng() * 0.6);
+    }
+  }
+
+  // Lampadaires balisant la rue du lit, resserrés et alternés d'un côté
+  // à l'autre.
+  for (var lt = 0.12; lt < 0.9; lt += 0.075) {
+    var lp = trenchPoint(lt), lpN = trenchNormal(lt);
+    var lside = Math.round(lt / 0.11) % 2 ? 1 : -1;
+    addLampPost(lp.x + lpN.x * lside * 9.2, lp.z + lpN.z * lside * 9.2);
+  }
+
+  // Câbles à fanions tendus au-dessus de la rue, en série comme les fils
+  // qui se croisent au-dessus des ruelles des références.
+  addCrossCable(0.2, 1.2);
+  addCrossCable(0.3, 1.7);
+  addCrossCable(0.4, 1.2);
+  addCrossCable(0.5, 1.8);
+  addCrossCable(0.6, 1.3);
+  addCrossCable(0.72, 1.8);
+  addCrossCable(0.82, 1.3);
+
+  // Speeder garé sur la plaque d'entrée, à droite de l'arche.
+  addParkedSpeeder(7, -46, 0.7);
+
+  // Anime les fanions des câbles : oscillation de lacet déphasée par fanion.
+  function update(delta) {
+    clothTime += delta;
+    for (var f = 0; f < clothPieces.length; f++) {
+      clothPieces[f].rotation.y = clothPieces[f].userData.baseRot + Math.sin(clothTime * 1.4 + f * 1.9) * 0.2;
+    }
+  }
+
+  return { group: group, colliders: colliders, update: update };
 }
 
 function createWorld(scene, renderer) {
@@ -1258,12 +2284,16 @@ function createWorld(scene, renderer) {
   scene.add(details.group);
   var fumaroles = createFumaroles(lava.points);
   scene.add(fumaroles.group);
-  // La colonie s'élève sur la zone plate du spawn, déjà vierge de tout obstacle.
-  var colony = createColony();
-  scene.add(colony.group);
+  // La colonie d'origine a été relogée sur le plateau ouest du grand massif ;
+  // le site du spawn accueille désormais la nouvelle colonie creusée dans le
+  // chenal de l'ancienne rivière de lave.
+  var oldColony = createColony();
+  scene.add(oldColony.group);
+  var trenchColony = createTrenchColony();
+  scene.add(trenchColony.group);
   // Les objets pleins projettent et reçoivent les ombres. Les sprites de fumée
   // sont naturellement exclus : seuls les maillages (o.isMesh) sont marqués.
-  [rocks.group, fumaroles.group, colony.group].forEach(function (part) {
+  [rocks.group, fumaroles.group, oldColony.group, trenchColony.group].forEach(function (part) {
     part.traverse(function (node) {
       if (node.isMesh) {
         node.castShadow = true;
@@ -1271,7 +2301,7 @@ function createWorld(scene, renderer) {
       }
     });
   });
-  return { skyDome: skyDome, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders, colony.colliders), fumaroles: fumaroles, sun: sun, sunDir: sunDir };
+  return { skyDome: skyDome, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders, oldColony.colliders, trenchColony.colliders), fumaroles: fumaroles, colony: oldColony, trenchColony: trenchColony, sun: sun, sunDir: sunDir };
 }
 
 function Player(camera, domElement, rockColliders) {
@@ -1282,7 +2312,9 @@ function Player(camera, domElement, rockColliders) {
   this.isLocked = false;
   this.yaw = 0;
   this.pitch = 0;
-  this.position = new THREE.Vector3(17, terrainHeight(17, -67) + EYE_HEIGHT, -67);
+  // Spawn devant l'arche d'entrée de la nouvelle colonie : le regard plonge
+  // dans le chenal vers le marché et les berges habitées.
+  this.position = new THREE.Vector3(9, terrainHeight(9, -36) + EYE_HEIGHT, -36);
   this.camera.rotation.order = 'YXZ';
 
   var self = this;
@@ -1355,6 +2387,9 @@ try {
     engine.add({ update: function () { world.skyDome.position.copy(engine.camera.position); } });
     engine.add(createLavaAnimator(world.lavaRivers));
     engine.add(world.fumaroles);
+    // La colonie anime ses fanions : l'objet expose sa propre boucle d'update.
+    engine.add(world.colony);
+    engine.add(world.trenchColony);
     var player = new Player(engine.camera, engine.renderer.domElement, world.rockColliders);
     engine.add(player);
     // La carte d'ombre suit le joueur : le soleil reste fixé à 300 m de lui
