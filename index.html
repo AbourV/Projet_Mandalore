@@ -567,6 +567,9 @@ function generateLavaPaths() {
       for (var f = 0; f < FLAT_ZONES.length && ok; f++) {
         if (Math.hypot(px - FLAT_ZONES[f].x, pz - FLAT_ZONES[f].z) < FLAT_ZONES[f].radius + LAVA_CARVE_RADIUS + 4) ok = false;
       }
+      // Le chenal du village est interdit aux départs de coulée : le ruban
+      // basaltique et sa chaleur balaieraient sinon la rue et l'entrée.
+      if (trenchInfo(px, pz).dist < 45) ok = false;
     }
     if (!ok) continue;
     var dir = rng() * Math.PI * 2;
@@ -578,6 +581,9 @@ function generateLavaPaths() {
       for (f = 0; f < FLAT_ZONES.length; f++) {
         if (Math.hypot(px - FLAT_ZONES[f].x, pz - FLAT_ZONES[f].z) < FLAT_ZONES[f].radius + LAVA_CARVE_RADIUS + 4) blocked = true;
       }
+      // Même interdiction en cours de tracé : aucune coulée ne franchit le
+      // corridor du chenal habité (rue, berges et entrée comprises).
+      if (trenchInfo(px, pz).dist < 45) blocked = true;
       // placed ne contient que les rivières déjà terminées : la rivière en cours se
       // teste à part contre ses propres points, sinon elle s'auto-bloquerait après
       // quelques pas (30 m, soit moins de cinq enjambées).
