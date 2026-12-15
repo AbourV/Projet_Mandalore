@@ -2746,15 +2746,13 @@ function createTrenchColony() {
   }
 
   // Quai pour speeders : plateforme basse avec marquage blanc, bornes et
-  // rampe d'accès côté rue, un speeder y est posé.
-  function addSpeederDock(t, side, dist) {
-    var p = trenchPoint(t), n = trenchNormal(t);
-    var tangent = { x: -n.z, z: n.x };
-    var x = p.x + n.x * side * dist, z = p.z + n.z * side * dist;
+  // rampe d'accès, un speeder y est posé. Placé hors de la ville, sur
+  // l'esplanade d'entrée, à gauche de l'arche.
+  function addSpeederDock(x, z, rot) {
     var y = terrainHeight(x, z);
     var dock = new THREE.Group();
     dock.position.set(x, y, z);
-    dock.rotation.y = Math.atan2(-tangent.z, tangent.x);
+    dock.rotation.y = rot;
     var slab = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.5, 2.8), stoneMaterial);
     slab.position.y = 0.25;
     bakeInto(dock, slab);
@@ -2775,8 +2773,7 @@ function createTrenchColony() {
     ramp.rotation.x = 0.22;
     bakeInto(dock, ramp);
     // Speeder posé sur le plateau (surélévation passée à addParkedSpeeder).
-    var rot = Math.atan2(-tangent.z, tangent.x) + 0.4;
-    addParkedSpeeder(x - Math.sin(rot) * 0.4, z - Math.cos(rot) * 0.4, rot, 0.5);
+    addParkedSpeeder(x, z, rot + 0.4, 0.5);
     colliders.push({ x: x, z: z, r: 2.6 });
   }
 
@@ -3167,8 +3164,9 @@ function createTrenchColony() {
   addGuardPost(0.08, 1, 12);
   addGuardPost(0.84, -1, 12.5);
 
-  // Quai à speeders près de l'entrée, sur le bord opposé au speeder garé.
-  addSpeederDock(0.1, -1, 11);
+  // Quai à speeders hors de la ville, sur l'esplanade à gauche de l'arche
+  // (le plateau le long de l'axe d'arrivée, rampe tournée vers la rue).
+  addSpeederDock(-9, -45, Math.PI / 2);
 
   // Marché couvert au cœur de la rue, sous la passerelle haute.
   addCoveredMarket(0.44, 1, 12.5);
