@@ -517,13 +517,13 @@ function createTerrain(renderer) {
     colors[i * 3 + 2] = lerp(baseB, 0.375, ashMask * 0.85);
     // Sol brûlé près des coulées : les berges virent au rouge-basalte chauffé,
     // d'autant plus marqué qu'on est proche de la lave (grille de chaleur).
-    // Le village longe la coulée : la brûlure y est atténuée et un voile de
-    // cendre claire est passé sur la bande habitée, pour que le sol du
-    // village reste lisible au lieu de virer au noir.
+    // Le corridor du village en est entièrement exempté : la brûlure disparaît
+    // en fondant du bord de la rue jusqu'à 60 m, et un voile de cendre claire
+    // est passé sur la bande habitée pour que le sol reste lisible.
     if (lavaHeatGrid) {
       var near = trenchInfo(x, z).dist;
-      var village = near < 42 ? 1 - smoothstep(14, 42, near) : 0;
-      var heat = sampleLavaGrid(lavaHeatGrid, x, z) * (1 - village * 0.7);
+      var village = 1 - smoothstep(12, 60, near);
+      var heat = sampleLavaGrid(lavaHeatGrid, x, z) * (1 - village);
       colors[i * 3] = lerp(colors[i * 3], 0.38, heat * 0.9);
       colors[i * 3 + 1] = lerp(colors[i * 3 + 1], 0.13, heat * 0.9);
       colors[i * 3 + 2] = lerp(colors[i * 3 + 2], 0.05, heat * 0.9);
