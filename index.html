@@ -901,9 +901,10 @@ function createHeatHaze() {
 
 // Crée le reflet d'objectif : halo principal accroché au soleil et fantômes
 // qui glissent sur l'axe soleil-centre de l'écran quand on regarde vers lui.
-// Pas d'occlusion testée : le reflet traverse les silhouettes, comme sur un
-// vrai objectif poussiéreux.
-function createLensFlare(camera, sunDirection) {
+// Occlusion : un rayon vers le soleil détecte les bâtiments (raycast throttlé
+// sur les groupes fournis) et les dunes (échantillonnage analytique du
+// terrain) ; le reflet fond alors progressivement au lieu de clignoter.
+function createLensFlare(camera, sunDirection, occluders) {
   // Peint une texture de reflet : disque flou ou anneau fin.
   function flareTexture(kind) {
     var canvas = document.createElement('canvas');
@@ -945,6 +946,14 @@ function createLensFlare(camera, sunDirection) {
   addPiece('disc', -1.15, 2.5, 0.1);
   var projected = new THREE.Vector3();
   var world = new THREE.Vector3();
+  var raycaster = new THREE.Raycaster();
+  raycaster.far = 900;
+  var ray = new THREE.Ray(camera.position, sunDirection.clone().normalize());
+  // État d'occlusion : test throttlé, rendu fondu pour éviter le clignotement.
+  var occlusionClock = 0;
+  var terrainBlocked = false;
+  var buildingBlocked = false;
+  var occlusionFade = 0;
   return {
     group: group,
     // Projette le soleil à l'écran, estime le fondu aux bords et replace
@@ -952,8 +961,36 @@ function createLensFlare(camera, sunDirection) {
     // monde de la caméra est rafraîchie d'abord : sans elle, unproject lit
     // la matrice du rendu précédent et le reflet flotte d'une frame en
     // marchant.
-    update: function () {
+    update: function (delta) {
       camera.updateMatrixWorld();
+      // Occlusion throttlée : le raycast sur les bâtiments ne tourne que
+      // toutes les 150 ms, le terrain est testé analytiquement à chaque test.
+      occlusionClock += delta;
+      if (occlusionClock >= 0.15) {
+        occlusionClock = 0;
+        ray.origin.copy(camera.position);
+        var terrainBlocked = false;
+        // Marche le long du rayon solaire : une dune au-dessus du rayon
+        // masque le soleil, sans raycast sur le maillage du terrain.
+        for (var s = 1; s <= 24 && !terrainBlocked; s++) {
+          var dist = (s / 24) * 900;
+          var sx = ray.origin.x + ray.direction.x * dist;
+          var sz = ray.origin.z + ray.direction.z * dist;
+          var sy = ray.origin.y + ray.direction.y * dist;
+          if (terrainHeight(sx, sz) + 0.5 > sy) terrainBlocked = true;
+        }
+        buildingBlocked = false;
+        if (!terrainBlocked && occluders.length) {
+          raycaster.set(ray.origin, ray.direction);
+          for (var o = 0; o < occluders.length && !buildingBlocked; o++) {
+            buildingBlocked = raycaster.intersectObject(occluders[o], true).length > 0;
+          }
+        }
+      }
+      // Rattrapage doux du niveau d'occlusion : montée et descente rapides
+      // mais progressives, pour que le reflet n'apparaisse pas par à-coups.
+      var target = (terrainBlocked || buildingBlocked) ? 1 : 0;
+      occlusionFade += (target - occlusionFade) * Math.min(1, delta * 9);
       projected.copy(sunDirection).multiplyScalar(300).add(camera.position);
       projected.project(camera);
       var behind = projected.z > 1;
@@ -961,14 +998,15 @@ function createLensFlare(camera, sunDirection) {
       // Fenêtre étroite : reflet complet quand le soleil est proche du centre
       // de la vue, éteint dès qu'il s'en écarte (au-delà de 0.6 en NDC).
       var fade = behind ? 0 : 1 - Math.min(Math.max((edge - 0.15) / 0.45, 0), 1);
-      group.visible = fade > 0.01;
+      var visible = fade * (1 - occlusionFade);
+      group.visible = visible > 0.01;
       if (!group.visible) return;
       for (var i = 0; i < pieces.length; i++) {
         var piece = pieces[i];
         world.set(projected.x * piece.k, projected.y * piece.k, 0.5).unproject(camera);
         world.sub(camera.position).normalize().multiplyScalar(10).add(camera.position);
         piece.sprite.position.copy(world);
-        piece.sprite.material.opacity = piece.baseOpacity * fade;
+        piece.sprite.material.opacity = piece.baseOpacity * visible;
       }
     }
   };
@@ -2621,7 +2659,8 @@ function createWorld(scene, renderer) {
   // terrainHeight, puis les rubans sont construits par-dessus.
   var lavaPaths = generateLavaPaths();
   buildLavaCarveGrid(lavaPaths);
-  scene.add(createTerrain(renderer));
+  var terrain = createTerrain(renderer);
+  scene.add(terrain);
   var lava = createLavaRivers(renderer, lavaPaths);
   scene.add(lava.group);
   var rocks = createRocks(lava.points);
@@ -2647,7 +2686,7 @@ function createWorld(scene, renderer) {
       }
     });
   });
-  return { skyDome: skyDome, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders, oldColony.colliders, trenchColony.colliders), fumaroles: fumaroles, colony: oldColony, trenchColony: trenchColony, sun: sun, sunDir: sunDir };
+  return { skyDome: skyDome, terrain: terrain, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders, oldColony.colliders, trenchColony.colliders), fumaroles: fumaroles, colony: oldColony, trenchColony: trenchColony, sun: sun, sunDir: sunDir };
 }
 
 function Player(camera, domElement, rockColliders) {
@@ -2742,7 +2781,7 @@ try {
     // reflet d'objectif vers le soleil et nuages de poussière errants.
     var heatHaze = createHeatHaze();
     engine.scene.add(heatHaze.group);
-    var lensFlare = createLensFlare(engine.camera, world.sunDir);
+    var lensFlare = createLensFlare(engine.camera, world.sunDir, [world.terrain, world.colony.group, world.trenchColony.group]);
     engine.scene.add(lensFlare.group);
     var dustDrifts = createDustDrifts();
     engine.scene.add(dustDrifts.group);
@@ -2750,7 +2789,7 @@ try {
       update: function (delta) {
         heatHaze.group.position.set(engine.camera.position.x, 8, engine.camera.position.z);
         heatHaze.update(delta);
-        lensFlare.update();
+        lensFlare.update(delta);
         dustDrifts.update(delta, engine.camera.position);
       }
     });
