@@ -10,6 +10,8 @@
   #hud { position: fixed; top: 16px; left: 16px; color: #e8d5c4; font-family: 'Segoe UI', system-ui, sans-serif; pointer-events: none; text-shadow: 0 1px 3px rgba(0,0,0,.8); }
   #hud-title { font-size: 15px; letter-spacing: 2px; text-transform: uppercase; opacity: .85; }
   #hud-info { font-size: 12px; margin-top: 4px; opacity: .65; }
+  #stamina-bar { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); width: 220px; height: 8px; background: rgba(0,0,0,.45); border-radius: 4px; overflow: hidden; pointer-events: none; }
+  #stamina-fill { height: 100%; width: 100%; background: #fff; border-radius: 4px; }
 </style>
 </head>
 <body>
@@ -18,11 +20,15 @@
   <div id="hud-title">Nevarro — terrain volcanique procédural</div>
   <div id="hud-info">Chargement…</div>
 </div>
+<div id="stamina-bar"><div id="stamina-fill"></div></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 var EYE_HEIGHT = 1.7;
 var WALK_SPEED = 6;
-var SPRINT_SPEED = 12;
+var SPRINT_SPEED = 9;
+// Endurance de sprint : barre vidée en 4 s de sprint, rechargée en 3 s de marche.
+var STAMINA_DRAIN_TIME = 4;
+var STAMINA_REGEN_TIME = 3;
 var LOOK_SENSITIVITY = 0.0022;
 var PITCH_LIMIT = Math.PI / 2 - 0.05;
 var GROUND_LIMIT = 975;
@@ -3363,6 +3369,10 @@ function Player(camera, domElement, rockColliders) {
   this.isLocked = false;
   this.yaw = 0;
   this.pitch = 0;
+  // Endurance du sprint : niveau normalisé 0..1 et dernière valeur affichée,
+  // pour ne retoucher le DOM de la barre qu'au changement visible.
+  this.stamina = 1;
+  this.staminaShown = -1;
   // Spawn devant l'arche d'entrée de la nouvelle colonie : le regard plonge
   // dans le chenal vers le marché et les berges habitées.
   this.position = new THREE.Vector3(9, terrainHeight(9, -36) + EYE_HEIGHT, -36);
@@ -3391,8 +3401,12 @@ function Player(camera, domElement, rockColliders) {
 Player.prototype.update = function (delta) {
   var forwardInput = (this.keys['KeyW'] ? 1 : 0) - (this.keys['KeyS'] ? 1 : 0);
   var strafeInput = (this.keys['KeyD'] ? 1 : 0) - (this.keys['KeyA'] ? 1 : 0);
+  // Sprint tant qu'il reste de l'endurance : la barre se vide pendant
+  // l'effort et se recharge dès qu'on cesse de sprinter, même à l'arrêt.
+  var wantsSprint = (this.keys['ShiftLeft'] || this.keys['ShiftRight']) && (forwardInput !== 0 || strafeInput !== 0);
+  var sprinting = wantsSprint && this.stamina > 0;
+  this.stamina = Math.max(0, Math.min(1, this.stamina + (sprinting ? -delta / STAMINA_DRAIN_TIME : delta / STAMINA_REGEN_TIME)));
   if (forwardInput !== 0 || strafeInput !== 0) {
-    var sprinting = this.keys['ShiftLeft'] || this.keys['ShiftRight'];
     var speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
     var sinYaw = Math.sin(this.yaw);
     var cosYaw = Math.cos(this.yaw);
@@ -3419,6 +3433,13 @@ Player.prototype.update = function (delta) {
   this.position.y += (targetY - this.position.y) * Math.min(1, delta * 10);
   this.camera.position.copy(this.position);
   this.camera.rotation.set(this.pitch, this.yaw, 0);
+  // Barre d'endurance : largeur du remplissage mise à jour seulement quand
+  // la valeur visible change réellement.
+  if (Math.abs(this.stamina - this.staminaShown) > 0.005) {
+    this.staminaShown = this.stamina;
+    var fill = document.getElementById('stamina-fill');
+    if (fill) fill.style.width = (this.stamina * 100).toFixed(1) + '%';
+  }
   if (this.isLocked) {
     var p = this.camera.position;
     showInfo(HINT_LOCKED + ' — position : x ' + p.x.toFixed(1) + ' · z ' + p.z.toFixed(1) + ' · altitude ' + (p.y - EYE_HEIGHT).toFixed(1));
