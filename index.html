@@ -3671,11 +3671,15 @@ function createDayNightCycle(engine, world) {
       dayTime = (dayTime + delta / DAY_CYCLE_SECONDS) % 1;
       var angle = dayTime * Math.PI * 2;
       var height = Math.sin(angle);
+      // Tour du ciel : l'azimut parcours un cercle complet par jour, la
+      // hauteur suit une sinusoïde. Le soleil se lève donc d'un côté de
+      // l'horizon, culmine de l'autre et se couche à l'opposé.
+      var azimuth = SUN_AZIMUTH + angle;
       var elevation = height * DAY_SUN_ELEVATION_MAX;
       world.sunDir.set(
-        Math.cos(elevation) * Math.cos(SUN_AZIMUTH),
+        Math.cos(elevation) * Math.cos(azimuth),
         Math.sin(elevation),
-        Math.cos(elevation) * Math.sin(SUN_AZIMUTH)
+        Math.cos(elevation) * Math.sin(azimuth)
       );
       // Facteurs : jour levé au-dessus de l'horizon, nuit noire dessous,
       // avec des recouvrements qui dessinent aube et crépuscule. low vaut 1
