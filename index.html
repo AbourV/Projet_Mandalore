@@ -958,7 +958,9 @@ function createLensFlare(camera, sunDirection) {
       projected.project(camera);
       var behind = projected.z > 1;
       var edge = Math.max(Math.abs(projected.x), Math.abs(projected.y));
-      var fade = behind ? 0 : 1 - Math.min(Math.max((edge - 0.55) / 0.65, 0), 1);
+      // Fenêtre étroite : reflet complet quand le soleil est proche du centre
+      // de la vue, éteint dès qu'il s'en écarte (au-delà de 0.6 en NDC).
+      var fade = behind ? 0 : 1 - Math.min(Math.max((edge - 0.15) / 0.45, 0), 1);
       group.visible = fade > 0.01;
       if (!group.visible) return;
       for (var i = 0; i < pieces.length; i++) {
