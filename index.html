@@ -57,6 +57,8 @@ var LAVA_MIN_SEPARATION = 34;
 var LAVA_START_SEPARATION = 140;
 var LAVA_HEAT_RADIUS = 22;
 var FUMAROLE_COUNT = 18;
+// Nombre de nuages de poussière errants près du joueur.
+var DUST_DRIFT_COUNT = 7;
 var SMOKE_PUFFS_PER_PLUME = 4;
 var SMOKE_RISE_HEIGHT = 24;
 var SMOKE_LIFETIME = 9;
@@ -241,6 +243,9 @@ function terrainHeight(x, z) {
   var trench = trenchProfile(x, z);
   h -= trench.carve;
   h += trench.bank;
+  // Cailloutis de surface : petite ondulation haute fréquence qui brise la
+  // douceur du relief — le sol paraît pierreux et piétiné au premier plan.
+  h += (fbm(x * 0.4 + 71.3, z * 0.4 + 17.9, 2) - 0.5) * 0.55;
   return h;
 }
 
@@ -835,6 +840,173 @@ function createFumaroles(riverPoints) {
           var scale = 3 + t * 14;
           puff.sprite.scale.set(scale, scale, 1);
           puff.sprite.material.opacity = 0.35 * Math.sin(t * Math.PI);
+        }
+      }
+    }
+  };
+}
+
+// Crée la bande de mirage : deux cylindres ouverts transparents au loin, au
+// ras de l'horizon, dont les textures de traînées chaudes défilent en sens
+// opposés — l'air surchauffé fait vaciller la ligne d'horizon.
+function createHeatHaze() {
+  var rng = makeRng(SEED * 29 + 13);
+  var canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 64;
+  var ctx = canvas.getContext('2d');
+  // Traînées verticales chaudes sur fond transparent : colonnes d'air
+  // surchauffé de largeur et d'intensité irrégulières.
+  for (var i = 0; i < 110; i++) {
+    var x = rng() * 512;
+    var w = 1.5 + rng() * 9;
+    var a = 0.05 + rng() * 0.1;
+    var grad = ctx.createLinearGradient(0, 0, 0, 64);
+    grad.addColorStop(0, 'rgba(255,232,200,0)');
+    grad.addColorStop(0.5, 'rgba(255,232,200,' + a + ')');
+    grad.addColorStop(1, 'rgba(255,232,200,0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, 0, w, 64);
+  }
+  var group = new THREE.Group();
+  var bands = [];
+  for (var b = 0; b < 2; b++) {
+    // Chaque bande a sa propre répétition de texture et son propre sens de
+    // défilement : le battement des deux couches simule la turbulence.
+    var bandTexture = new THREE.CanvasTexture(canvas);
+    bandTexture.wrapS = THREE.RepeatWrapping;
+    bandTexture.repeat.set(6 + b * 3, 1);
+    var band = new THREE.Mesh(
+      new THREE.CylinderGeometry(940 + b * 55, 940 + b * 55, 70 + b * 30, 64, 1, true),
+      new THREE.MeshBasicMaterial({ map: bandTexture, transparent: true, opacity: 0.5, side: THREE.DoubleSide, depthWrite: false, fog: false, toneMapped: false })
+    );
+    group.add(band);
+    bands.push({ mesh: band, speed: b ? -0.0045 : 0.006, offset: b * 2.1 });
+  }
+  var time = 0;
+  return {
+    group: group,
+    // Fait défiler les bandes et leur fait respirer opacité et hauteur.
+    update: function (delta) {
+      time += delta;
+      for (var i = 0; i < bands.length; i++) {
+        var band = bands[i];
+        band.mesh.rotation.y += delta * band.speed;
+        band.mesh.material.opacity = 0.42 + Math.sin(time * 0.6 + band.offset) * 0.12;
+        band.mesh.position.y = Math.sin(time * 0.9 + band.offset) * 2;
+      }
+    }
+  };
+}
+
+// Crée le reflet d'objectif : halo principal accroché au soleil et fantômes
+// qui glissent sur l'axe soleil-centre de l'écran quand on regarde vers lui.
+// Pas d'occlusion testée : le reflet traverse les silhouettes, comme sur un
+// vrai objectif poussiéreux.
+function createLensFlare(camera, sunDirection) {
+  // Peint une texture de reflet : disque flou ou anneau fin.
+  function flareTexture(kind) {
+    var canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 128;
+    var ctx = canvas.getContext('2d');
+    var grad = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+    if (kind === 'ring') {
+      grad.addColorStop(0.55, 'rgba(255,190,120,0)');
+      grad.addColorStop(0.72, 'rgba(255,200,140,0.55)');
+      grad.addColorStop(0.85, 'rgba(255,170,100,0)');
+    } else {
+      grad.addColorStop(0, 'rgba(255,236,200,0.9)');
+      grad.addColorStop(0.4, 'rgba(255,190,120,0.35)');
+      grad.addColorStop(1, 'rgba(255,160,80,0)');
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+    return new THREE.CanvasTexture(canvas);
+  }
+  var group = new THREE.Group();
+  var pieces = [];
+  // Ajoute une pièce de reflet : k vaut 1 au soleil, 0 au centre de l'écran,
+  // négatif au-delà du centre, côté opposé au soleil.
+  function addPiece(kind, k, scale, opacity) {
+    var material = new THREE.SpriteMaterial({
+      map: flareTexture(kind), transparent: true, blending: THREE.AdditiveBlending,
+      depthTest: false, depthWrite: false, toneMapped: false, opacity: opacity
+    });
+    var sprite = new THREE.Sprite(material);
+    sprite.scale.set(scale, scale, 1);
+    sprite.renderOrder = 999;
+    group.add(sprite);
+    pieces.push({ sprite: sprite, k: k, baseOpacity: opacity });
+  }
+  addPiece('disc', 1, 110, 0.55);
+  addPiece('ring', 0.45, 26, 0.25);
+  addPiece('disc', 0.1, 12, 0.2);
+  addPiece('ring', -0.5, 40, 0.22);
+  addPiece('disc', -1.15, 18, 0.18);
+  var projected = new THREE.Vector3();
+  var world = new THREE.Vector3();
+  return {
+    group: group,
+    // Projette le soleil à l'écran, estime le fondu aux bords et replace
+    // chaque pièce sur l'axe à distance fixe devant la caméra.
+    update: function () {
+      projected.copy(sunDirection).multiplyScalar(300).add(camera.position);
+      projected.project(camera);
+      var behind = projected.z > 1;
+      var edge = Math.max(Math.abs(projected.x), Math.abs(projected.y));
+      var fade = behind ? 0 : 1 - Math.min(Math.max((edge - 0.55) / 0.65, 0), 1);
+      group.visible = fade > 0.01;
+      if (!group.visible) return;
+      for (var i = 0; i < pieces.length; i++) {
+        var piece = pieces[i];
+        world.set(projected.x * piece.k, projected.y * piece.k, 0.5).unproject(camera);
+        world.sub(camera.position).normalize().multiplyScalar(10).add(camera.position);
+        piece.sprite.position.copy(world);
+        piece.sprite.material.opacity = piece.baseOpacity * fade;
+      }
+    }
+  };
+}
+
+// Crée les tourbillons de poussière : quelques nuages bas qui naissent au
+// hasard près du joueur, dérivent au vent et se dissipent — la plaine sèche
+// vit, même loin des fumerolles.
+function createDustDrifts() {
+  var rng = makeRng(SEED * 23 + 9);
+  var texture = createSmokeTexture();
+  var group = new THREE.Group();
+  var drifts = [];
+  for (var i = 0; i < DUST_DRIFT_COUNT; i++) {
+    var material = new THREE.SpriteMaterial({ map: texture, transparent: true, depthWrite: false, opacity: 0, color: 0xb59a72 });
+    var sprite = new THREE.Sprite(material);
+    group.add(sprite);
+    drifts.push({ sprite: sprite, timer: rng() * 12, active: 0, duration: 1, pos: new THREE.Vector3(), dir: new THREE.Vector3() });
+  }
+  return {
+    group: group,
+    // Fait vivre chaque nuage : attente, naissance près du joueur, dérive
+    // au vent, gonflement puis dissolution.
+    update: function (delta, playerPos) {
+      for (var i = 0; i < drifts.length; i++) {
+        var drift = drifts[i];
+        if (drift.active > 0) {
+          drift.active -= delta;
+          var t = 1 - Math.max(drift.active, 0) / drift.duration;
+          drift.pos.addScaledVector(drift.dir, delta * 2.2);
+          var s = 1.5 + t * 6;
+          drift.sprite.scale.set(s, s * 0.7, 1);
+          drift.sprite.position.set(drift.pos.x, terrainHeight(drift.pos.x, drift.pos.z) + s * 0.3, drift.pos.z);
+          drift.sprite.material.opacity = 0.28 * Math.sin(t * Math.PI);
+        } else {
+          drift.timer -= delta;
+          if (drift.timer <= 0) {
+            drift.timer = 6 + rng() * 14;
+            var ang = rng() * Math.PI * 2, dist = 20 + rng() * 55;
+            drift.pos.set(playerPos.x + Math.cos(ang) * dist, 0, playerPos.z + Math.sin(ang) * dist);
+            drift.dir.set(Math.cos(ang + 1.9), 0, Math.sin(ang + 1.9));
+            drift.duration = 5 + rng() * 4;
+            drift.active = drift.duration;
+          }
         }
       }
     }
@@ -1910,6 +2082,29 @@ function createTrenchColony() {
       upperWindow.position.set(0, h + 1.2, -d * 0.25 - 0.1);
       bakeInto(house, upperWindow);
     }
+    // Garde-corps du toit-terrasse : lisse de bois portée par trois potelets
+    // au bord avant du toit, silhouette des toitures habitées des refs.
+    if (rng() < 0.35) {
+      var railY = h + 0.4;
+      var rail = new THREE.Mesh(new THREE.BoxGeometry(w - 0.8, 0.09, 0.09), woodMaterial);
+      rail.position.set(0, railY + 0.55, -d / 2 + 0.12);
+      bakeInto(house, rail);
+      for (var rp = 0; rp < 3; rp++) {
+        var post = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.6, 0.09), woodMaterial);
+        post.position.set((rp - 1) * (w - 1.2) / 2, railY + 0.3, -d / 2 + 0.12);
+        bakeInto(house, post);
+      }
+    }
+    // Enseigne de boutique : plaque de bois et pastille claire fixées sur la
+    // façade, décalées du balcon de l'auvent.
+    if (rng() < 0.3) {
+      var sign = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.55, 0.07), woodMaterial);
+      sign.position.set(w * 0.3, sill + 2.7, -d / 2 - 0.08);
+      bakeInto(house, sign);
+      var mark = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.12, 0.09), whiteMaterial);
+      mark.position.set(w * 0.3, sill + 2.78, -d / 2 - 0.1);
+      bakeInto(house, mark);
+    }
     colliders.push({ x: x, z: z, r: Math.max(w, d) * 0.6 });
   }
 
@@ -1996,6 +2191,33 @@ function createTrenchColony() {
       bakeInto(stall, good);
     }
     colliders.push({ x: x, z: z, r: 1.6 });
+  }
+
+  // Étendoir : deux poteaux, une corde et du linge suspendu entre les étals,
+  // au ras des façades — la vie quotidienne de la rue.
+  function addLaundryLine(t, side, dist) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var tangent = { x: -n.z, z: n.x };
+    var cx = p.x + n.x * side * dist, cz = p.z + n.z * side * dist;
+    var y = terrainHeight(cx, cz) + 2.1;
+    for (var lp = 0; lp < 2; lp++) {
+      var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, 2.3, 6), woodMaterial);
+      pole.position.set(cx + tangent.x * (lp ? 1.3 : -1.3), y - 1.15, cz + tangent.z * (lp ? 1.3 : -1.3));
+      bakeInto(group, pole);
+    }
+    var lineAngle = Math.atan2(-tangent.z, tangent.x);
+    var line = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.035, 0.035), metalMaterial);
+    line.position.set(cx, y, cz);
+    line.rotation.y = lineAngle;
+    bakeInto(group, line);
+    // Pièces de linge alternées, légèrement déphasées les unes des autres.
+    for (var cl = 0; cl < 4; cl++) {
+      var garment = new THREE.Mesh(new THREE.PlaneGeometry(0.42, 0.5 + (cl % 2) * 0.15), cl % 2 ? whiteMaterial : redClothMaterial);
+      var along = -0.9 + cl * 0.6;
+      garment.position.set(cx + tangent.x * along, y - 0.32, cz + tangent.z * along);
+      garment.rotation.y = lineAngle + (rng() - 0.5) * 0.3;
+      bakeInto(group, garment);
+    }
   }
 
   // Baril : fût métallique cerclé, entassé près des étals et des habitations.
@@ -2240,14 +2462,16 @@ function createTrenchColony() {
     var cdist = 8 + rng() * 2;
     var cx = cp.x + cn.x * cside * cdist, cz = cp.z + cn.z * cside * cdist;
     var roll = rng();
-    if (roll < 0.34) {
+    if (roll < 0.3) {
       addMarketStall(ct, cside, cdist + 1.2);
-    } else if (roll < 0.7) {
+    } else if (roll < 0.6) {
       addCrate(cx, cz, 0.8 + rng() * 0.5, rng() * 3);
       if (rng() < 0.4) addCrate(cx + 0.9, cz + 0.3, 0.7 + rng() * 0.4, rng() * 3);
-    } else {
+    } else if (roll < 0.78) {
       addBarrel(cx, cz);
       if (rng() < 0.4) addBarrel(cx + 0.9, cz + rng() * 0.6);
+    } else {
+      addLaundryLine(ct, cside, cdist);
     }
   }
 
@@ -2506,6 +2730,22 @@ try {
     engine.add(world.trenchColony);
     var player = new Player(engine.camera, engine.renderer.domElement, world.rockColliders);
     engine.add(player);
+    // Effets d'atmosphère : mirage de chaleur sur l'horizon (suit la caméra),
+    // reflet d'objectif vers le soleil et nuages de poussière errants.
+    var heatHaze = createHeatHaze();
+    engine.scene.add(heatHaze.group);
+    var lensFlare = createLensFlare(engine.camera, world.sunDir);
+    engine.scene.add(lensFlare.group);
+    var dustDrifts = createDustDrifts();
+    engine.scene.add(dustDrifts.group);
+    engine.add({
+      update: function (delta) {
+        heatHaze.group.position.set(engine.camera.position.x, 8, engine.camera.position.z);
+        heatHaze.update(delta);
+        lensFlare.update();
+        dustDrifts.update(delta, engine.camera.position);
+      }
+    });
     // La carte d'ombre suit le joueur : le soleil reste fixé à 300 m de lui
     // dans sa direction d'origine, cadré sur sa position, pour que la zone
     // d'ombres nettes l'accompagne partout sans perdre en précision.
