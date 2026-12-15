@@ -2660,15 +2660,18 @@ function createTrenchColony() {
       slot.position.set(x, y + 0.02, z - 0.28 + slat * 0.28);
       bakeInto(group, slot);
     }
-    // Vapeur courte et continue, recyclée comme les panaches de braseros.
-    var puffs = [];
-    for (var pp = 0; pp < SMOKE_PUFFS_PER_PLUME; pp++) {
-      var puffMaterial = new THREE.SpriteMaterial({ map: smokeTexture, transparent: true, depthWrite: false, opacity: 0 });
-      var puffSprite = new THREE.Sprite(puffMaterial);
-      group.add(puffSprite);
-      puffs.push({ sprite: puffSprite, phase: pp / SMOKE_PUFFS_PER_PLUME });
+    // Vapeur sur une minorité de grilles seulement : les conduits chauds sont
+    // localisés, la rue ne doit pas noyer la fumée des braseros.
+    if (rng() < 0.4) {
+      var puffs = [];
+      for (var pp = 0; pp < SMOKE_PUFFS_PER_PLUME; pp++) {
+        var puffMaterial = new THREE.SpriteMaterial({ map: smokeTexture, transparent: true, depthWrite: false, opacity: 0 });
+        var puffSprite = new THREE.Sprite(puffMaterial);
+        group.add(puffSprite);
+        puffs.push({ sprite: puffSprite, phase: pp / SMOKE_PUFFS_PER_PLUME });
+      }
+      brazierPlumes.push({ x: x, z: z, baseY: y + 0.15, drift: (rng() - 0.5) * 0.8, puffs: puffs });
     }
-    brazierPlumes.push({ x: x, z: z, baseY: y + 0.15, drift: (rng() - 0.5) * 0.8, puffs: puffs });
   }
 
   // Générateur de secours : groupe électrogène sur patins, pot d'échappement
