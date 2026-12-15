@@ -2499,16 +2499,18 @@ function createTrenchColony() {
   // Fusion de toutes les pièces statiques cuites : un maillage par matériau.
   flushBakes();
 
-  // Fumerolles des levées et lueurs chaudes de la rue.
-  addTrenchFumaroles();
-  addStreetGlow();
-
   // Fumerolles de la coulée : panaches de vapeur sortant des levées de lave,
   // comme les évents qui bordent la ville dans la série. Même principe que
   // les fumerolles de la plaine : des bouffées recyclées qui montent,
-  // s'élargissent et fondent, animées dans update.
+  // s'élargissent et fondent, animées dans update. Le tableau des panaches
+  // doit exister avant l'appel ci-dessous.
   var smokeTexture = createSmokeTexture();
   var trenchPlumes = [];
+  addTrenchFumaroles();
+  addStreetGlow();
+
+  // Crée une fumerolle de la coulée : sprites de bouffées recyclés qui
+  // montent depuis la levée, poussés latéralement par le vent.
   function addTrenchFumaroles() {
     for (var ft = 0.12; ft < 0.88; ft += 0.085) {
       var fp = trenchPoint(ft), fn = trenchNormal(ft);
@@ -2524,7 +2526,7 @@ function createTrenchColony() {
         group.add(puffSprite);
         puffs.push({ sprite: puffSprite, phase: pp / SMOKE_PUFFS_PER_PLUME });
       }
-      trenchPlumes.push({ x: fx, z: fz, baseY: terrainHeight(fx, fz) + 0.8, drift: (rng() - 0.5) * 2 });
+      trenchPlumes.push({ x: fx, z: fz, baseY: terrainHeight(fx, fz) + 0.8, drift: (rng() - 0.5) * 2, puffs: puffs });
     }
   }
 
