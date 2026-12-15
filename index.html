@@ -2092,7 +2092,7 @@ function createTrenchColony() {
     house.position.set(x, ground - sill, z);
     // La façade (côté -z local) est tournée vers le lit : direction opposée
     // au décalage qui a mené la maison sur sa berge.
-    house.rotation.y = Math.atan2(-side * n.x, side * n.z);
+    house.rotation.y = Math.atan2(side * n.x, side * n.z);
     var body = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), sandMaterial);
     body.position.y = h / 2;
     bakeInto(house, body);
