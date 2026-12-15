@@ -948,6 +948,9 @@ function createLensFlare(camera, sunDirection, occluders) {
   var world = new THREE.Vector3();
   var raycaster = new THREE.Raycaster();
   raycaster.far = 900;
+  // Requis par le raycast des sprites présents dans les groupes (fumée) :
+  // sans caméra référencée, Sprite.raycast lève une erreur et fige la boucle.
+  raycaster.camera = camera;
   var ray = new THREE.Ray(camera.position, sunDirection.clone().normalize());
   // État d'occlusion : test throttlé, rendu fondu pour éviter le clignotement.
   var occlusionClock = 0;
@@ -983,7 +986,12 @@ function createLensFlare(camera, sunDirection, occluders) {
         if (!terrainBlocked && occluders.length) {
           raycaster.set(ray.origin, ray.direction);
           for (var o = 0; o < occluders.length && !buildingBlocked; o++) {
-            buildingBlocked = raycaster.intersectObject(occluders[o], true).length > 0;
+            var hits = raycaster.intersectObject(occluders[o], true);
+            // Seuls les maillages occultent : les sprites de fumée et les
+            // lumières du groupe ne doivent pas bloquer le reflet.
+            for (var h = 0; h < hits.length && !buildingBlocked; h++) {
+              if (hits[h].object.isMesh) buildingBlocked = true;
+            }
           }
         }
       }
@@ -2781,7 +2789,9 @@ try {
     // reflet d'objectif vers le soleil et nuages de poussière errants.
     var heatHaze = createHeatHaze();
     engine.scene.add(heatHaze.group);
-    var lensFlare = createLensFlare(engine.camera, world.sunDir, [world.terrain, world.colony.group, world.trenchColony.group]);
+    // Occluseurs du reflet : les deux groupes des colonies. Le terrain est
+    // exclu du raycast (363k triangles) : il est testé analytiquement plus bas.
+    var lensFlare = createLensFlare(engine.camera, world.sunDir, [world.colony.group, world.trenchColony.group]);
     engine.scene.add(lensFlare.group);
     var dustDrifts = createDustDrifts();
     engine.scene.add(dustDrifts.group);
