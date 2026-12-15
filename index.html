@@ -1913,6 +1913,14 @@ function createTrenchColony() {
   var windowMaterial = new THREE.MeshStandardMaterial({ color: 0x201812, emissive: 0xffa860, emissiveIntensity: 1.4, roughness: 0.6 });
   var woodMaterial = new THREE.MeshStandardMaterial({ color: 0x6a563c, roughness: 0.95, metalness: 0 });
   var redClothMaterial = new THREE.MeshStandardMaterial({ map: createStripeTexture(0x8e2f23, 0xb0552f, SEED * 15 + 2), side: THREE.DoubleSide, roughness: 0.95, metalness: 0 });
+  // Gammes de toiles d'auvent des maisons : chaque devanture tire sa couleur
+  // au hasard parmi le rouge brique, l'ocre, le vert d'eau et le rose fané.
+  var awningClothMaterials = [
+    redClothMaterial,
+    new THREE.MeshStandardMaterial({ map: createStripeTexture(0x9a6a1f, 0xc09a4a, SEED * 15 + 7), side: THREE.DoubleSide, roughness: 0.95, metalness: 0 }),
+    new THREE.MeshStandardMaterial({ map: createStripeTexture(0x3f6258, 0x6d8f7f, SEED * 15 + 11), side: THREE.DoubleSide, roughness: 0.95, metalness: 0 }),
+    new THREE.MeshStandardMaterial({ map: createStripeTexture(0x7a3b47, 0xa8705f, SEED * 15 + 13), side: THREE.DoubleSide, roughness: 0.95, metalness: 0 })
+  ];
   var solarMaterial = new THREE.MeshStandardMaterial({ color: 0x18222e, roughness: 0.35, metalness: 0.55 });
   // Marchandises des étals : défini une fois pour que la fusion ne crée
   // pas un maillage par étal.
@@ -2083,13 +2091,23 @@ function createTrenchColony() {
     var x = p.x + n.x * side * offset;
     var z = p.z + n.z * side * offset;
     var ground = terrainHeight(x, z);
+    // Sol au pied de la façade, côté rue : la berge monte vite du lit vers
+    // le plateau, la référence verticale de la maison doit être le niveau de
+    // la rue et non celui du centre du terrain, sans quoi portes et auvents
+    // flottent au-dessus du pavé.
+    var frontX = x - side * n.x * (d / 2 + 0.6);
+    var frontZ = z - side * n.z * (d / 2 + 0.6);
+    var groundFront = terrainHeight(frontX, frontZ);
     // Profondeur d'enfouissement effective : la maison s'enfonce de h*bury,
     // sans jamais entamer le passage de porte (2 m) sous le niveau du sol.
     var sill = Math.min(h * bury, h - 2.4);
+    // Base calée sur la rue, remontée au strict minimum pour que le toit
+    // émerge encore du flanc quand la pente dépasse la hauteur des murs.
+    var baseY = Math.max(groundFront - sill, ground - h + 0.2);
     // Transformation monde de la maison, posée d'entrée : toutes les pièces
     // sont cuites directement dans cette base, sans objet intermédiaire.
     var house = new THREE.Group();
-    house.position.set(x, ground - sill, z);
+    house.position.set(x, baseY, z);
     // La façade (côté -z local) est tournée vers le lit : direction opposée
     // au décalage qui a mené la maison sur sa berge.
     house.rotation.y = Math.atan2(side * n.x, side * n.z);
@@ -2121,20 +2139,22 @@ function createTrenchColony() {
     // façade, coupole de toit — chaque maison diffère de sa voisine.
     if (rng() < 0.85) {
       var awningWidth = 2.7 + rng() * 0.9;
+      // Toile tirée au sort parmi les gammes de couleurs disponibles.
+      var awningCloth = awningClothMaterials[Math.floor(rng() * awningClothMaterials.length)];
       // Barre de fixation horizontale contre la façade, au-dessus de la porte.
       var bar = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, awningWidth + 0.4, 6), woodMaterial);
       bar.rotation.z = Math.PI / 2;
       bar.position.set(0, sill + 2.25, -d / 2 - 0.16);
       bakeInto(house, bar);
       // Toile inclinée tendue depuis la barre vers la rue.
-      var slope = new THREE.Mesh(new THREE.PlaneGeometry(awningWidth, 1.5), redClothMaterial);
+      var slope = new THREE.Mesh(new THREE.PlaneGeometry(awningWidth, 1.5), awningCloth);
       slope.rotation.x = -Math.PI / 2 + 0.55;
       slope.position.set(0, sill + 1.85, -d / 2 - 0.85);
       bakeInto(house, slope);
       // Valance festonné : bandeau de toile découpé en scallops qui pend du
       // bord avant de la toile, comme les auvents des références.
       for (var sc = 0; sc < 4; sc++) {
-        var scallop = new THREE.Mesh(new THREE.PlaneGeometry(awningWidth / 4, 0.45), redClothMaterial);
+        var scallop = new THREE.Mesh(new THREE.PlaneGeometry(awningWidth / 4, 0.45), awningCloth);
         scallop.position.set(
           -awningWidth / 2 + awningWidth / 8 + sc * awningWidth / 4,
           sill + 1.22,
@@ -2256,7 +2276,7 @@ function createTrenchColony() {
       var fan = new THREE.Group();
       var fcos = Math.cos(house.rotation.y), fsin = Math.sin(house.rotation.y);
       var flx = -w * 0.28, fly = sill + 2.3, flz = -d / 2 - 0.16;
-      fan.position.set(x + flx * fcos + flz * fsin, ground - sill + fly, z - flx * fsin + flz * fcos);
+      fan.position.set(x + flx * fcos + flz * fsin, baseY + fly, z - flx * fsin + flz * fcos);
       fan.rotation.y = house.rotation.y;
       var housing = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.22, 12), metalMaterial);
       housing.rotation.x = Math.PI / 2;
