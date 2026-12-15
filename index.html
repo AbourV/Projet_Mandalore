@@ -2432,6 +2432,9 @@ function createTrenchColony() {
     geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2));
     geo.setIndex(indices);
+    // Normales calculées à la main : sans elles, tout l'éclairage tombe à
+    // zéro et la rue entière rend noir pur, quelles que soient les lumières.
+    geo.computeVertexNormals();
     group.add(new THREE.Mesh(geo, material));
     // Plaque d'entrée devant l'arche, où la coulée n'a pas encore commencé.
     var apron = new THREE.Mesh(new THREE.CircleGeometry(12, 24), material);
