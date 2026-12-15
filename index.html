@@ -32,6 +32,26 @@
   #minimap-ring .w { left: 0; top: 78px; }
   #minimap-disc { position: absolute; top: 14px; left: 14px; width: 144px; height: 144px; border-radius: 50%; background: rgba(15,13,11,.72); border: 1px solid rgba(255,255,255,.18); overflow: hidden; }
   #minimap-canvas { position: absolute; top: 0; left: 0; width: 144px; height: 144px; }
+  /* Jumelles : overlay plein écran, purement esthétique (touche B). Vignette
+     circulaire, voile vert nuit, graduations militaires vert pâle. */
+  #binoc-overlay { position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: none; pointer-events: none; font-family: 'Courier New', monospace; color: #d9e4d6; }
+  #binoc-overlay.open { display: block; }
+  #binoc-vignette { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: radial-gradient(circle at 50% 50%, rgba(6,14,9,0) 55%, rgba(5,12,8,.5) 70%, rgba(2,6,4,.97) 90%); }
+  #binoc-tint { position: absolute; top: 0; left: 0; right: 0; bottom: 0; background: rgba(84,124,92,.12); }
+  #binoc-cardinal { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); font-size: 20px; letter-spacing: 4px; font-weight: 700; }
+  #binoc-tape { position: absolute; top: 40px; left: 50%; width: 760px; height: 30px; margin-left: -380px; overflow: hidden; border-left: 2px solid #d9e4d6; border-right: 2px solid #d9e4d6; }
+  #binoc-tape-strip { position: absolute; top: 0; left: 0; height: 22px; width: 400%; background-image: repeating-linear-gradient(90deg, #d9e4d6 0 2px, transparent 2px 16px), repeating-linear-gradient(90deg, #d9e4d6 0 3px, transparent 3px 80px); background-size: auto 9px, auto 16px; background-repeat: repeat-x; }
+  #binoc-caret { position: absolute; top: 44px; left: 50%; width: 3px; height: 12px; margin-left: -1px; background: #d9e4d6; }
+  .binoc-label { position: absolute; font-size: 17px; letter-spacing: 3px; font-weight: 700; }
+  .binoc-bracket { position: absolute; width: 12px; border: 2px solid #d9e4d6; }
+  #binoc-az-label { top: 300px; left: 190px; }
+  #binoc-az-bracket { top: 340px; left: 196px; height: 380px; border-right: none; }
+  #binoc-az-tick { position: absolute; top: 520px; left: 168px; width: 40px; height: 3px; background: #d9e4d6; }
+  #binoc-az-value { position: absolute; top: 508px; left: 216px; font-size: 18px; }
+  #binoc-zoom-label { top: 300px; right: 190px; }
+  #binoc-zoom-bracket { top: 340px; right: 196px; height: 380px; border-left: none; }
+  #binoc-zoom-tick { position: absolute; top: 346px; right: 198px; width: 12px; height: 8px; background: #d9e4d6; }
+  #binoc-zoom-value { position: absolute; top: 726px; right: 196px; font-size: 18px; }
 </style>
 </head>
 <body>
@@ -45,6 +65,21 @@
 <div id="minimap">
   <div id="minimap-ring"><span class="n">N</span><span class="e">E</span><span class="s">S</span><span class="w">O</span></div>
   <div id="minimap-disc"><canvas id="minimap-canvas" width="288" height="288"></canvas></div>
+</div>
+<div id="binoc-overlay">
+  <div id="binoc-vignette"></div>
+  <div id="binoc-tint"></div>
+  <div id="binoc-cardinal">NORD</div>
+  <div id="binoc-tape"><div id="binoc-tape-strip"></div></div>
+  <div id="binoc-caret"></div>
+  <div id="binoc-az-label" class="binoc-label">AZIMUTH</div>
+  <div id="binoc-az-bracket" class="binoc-bracket"></div>
+  <div id="binoc-az-tick"></div>
+  <div id="binoc-az-value">0</div>
+  <div id="binoc-zoom-label" class="binoc-label">ZOOM</div>
+  <div id="binoc-zoom-bracket" class="binoc-bracket"></div>
+  <div id="binoc-zoom-tick"></div>
+  <div id="binoc-zoom-value">X1.0</div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -3680,6 +3715,30 @@ try {
         ctx.fill();
       }
     });
+    // HUD des jumelles : bande de cap et azimut suivent la caméra quand les
+    // jumelles sont enfilées ; le zoom reste décoratif (X1.0) pour l'instant.
+    var binocOverlay = document.getElementById('binoc-overlay');
+    var binocTapeStrip = document.getElementById('binoc-tape-strip');
+    var binocCardinal = document.getElementById('binoc-cardinal');
+    var binocAzValue = document.getElementById('binoc-az-value');
+    var binocAzTick = document.getElementById('binoc-az-tick');
+    var BINOC_PX_PER_DEG = 16 / 5; // un tick de la bande tous les 5°
+    var BINOC_CARDINALS = ['NORD', 'NORD-EST', 'EST', 'SUD-EST', 'SUD', 'SUD-OUEST', 'OUEST', 'NORD-OUEST'];
+    engine.add({
+      update: function () {
+        if (!binocOverlay.classList.contains('open')) return;
+        engine.camera.getWorldDirection(minimapForward);
+        var yawDeg = Math.atan2(minimapForward.x, -minimapForward.z) * 180 / Math.PI;
+        if (yawDeg < 0) yawDeg += 360;
+        // La bande défile sous le repère central au fil de la rotation.
+        binocTapeStrip.style.backgroundPositionX = (-yawDeg * BINOC_PX_PER_DEG) + 'px';
+        binocCardinal.textContent = BINOC_CARDINALS[Math.round(yawDeg / 45) % 8];
+        // Azimut affiché en écart au nord, de -180 à +180.
+        binocAzValue.textContent = String(Math.round(yawDeg > 180 ? yawDeg - 360 : yawDeg));
+        // Le curseur d'azimut balaie l'échelle gauche secteur par secteur.
+        binocAzTick.style.top = (354 + ((yawDeg % 45) / 45) * 352) + 'px';
+      }
+    });
     // Effets d'atmosphère : mirage de chaleur sur l'horizon (suit la caméra),
     // reflet d'objectif vers le soleil et nuages de poussière errants.
     var heatHaze = createHeatHaze();
@@ -3722,8 +3781,8 @@ try {
   var built = false;
   var open = false;
   var selected = 0;
-  // Définition des objets équipables, vide pour l'instant (un par emplacement).
-  var slotDefs = [null, null, null, null, null, null];
+  // Définition des objets équipables, un par emplacement.
+  var slotDefs = [{ name: 'Jumelles' }, null, null, null, null, null];
   var slotEls = [];
   var centerItem = null;
 
@@ -3800,6 +3859,15 @@ try {
       selected = parseInt(digit[1], 10) - 1;
       refresh();
     }
+  });
+})();
+
+// Jumelles : overlay esthétique enfilé et retiré avec B. Sans fonction pour
+// l'instant (zoom et télémètre à venir) : il habille seulement la vue.
+(function () {
+  var overlay = document.getElementById('binoc-overlay');
+  window.addEventListener('keydown', function (event) {
+    if (event.code === 'KeyB') overlay.classList.toggle('open');
   });
 })();
 
