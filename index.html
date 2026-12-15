@@ -76,6 +76,7 @@ var ROCK_CLUSTER_SIZE_MAX = 9;
 var ROCK_SCATTER_COUNT = 320;
 var PEBBLE_COUNT = 900;
 var PLATE_COUNT = 140;
+var TUFF_COUNT = 800;
 var MONOLITH_COUNT = 24;
 var LAVA_RIVER_COUNT = 7;
 var LAVA_FLOW_SPEED = 0.05;
@@ -1307,6 +1308,40 @@ function createGroundDetails(riverPoints) {
   plateMesh.instanceMatrix.needsUpdate = true;
   if (plateMesh.instanceColor) plateMesh.instanceColor.needsUpdate = true;
   group.add(plateMesh);
+
+  // Mottes d'herbe foncée : petits monticules touffus en cône irrégulier,
+  // à peine enfouis, qui patchent le sol nu de touches sombres et vivantes.
+  var tuffGeo = new THREE.ConeGeometry(0.42, 0.55, 5);
+  var tuffMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0, flatShading: true });
+  var tuffs = [];
+  made = 0;
+  guard = 0;
+  while (made < TUFF_COUNT && guard < TUFF_COUNT * 30) {
+    guard++;
+    var tx = (rng() * 2 - 1) * TERRAIN_SIZE * 0.47;
+    var tz = (rng() * 2 - 1) * TERRAIN_SIZE * 0.47;
+    if (isBlockedSpot(tx, tz, riverPoints, 2)) continue;
+    var ts = 0.5 + rng() * 1.3;
+    euler.set((rng() - 0.5) * 0.35, rng() * Math.PI * 2, (rng() - 0.5) * 0.35);
+    quat.setFromEuler(euler);
+    scale.set(ts * (0.7 + rng() * 0.6), ts * (0.5 + rng() * 0.7), ts * (0.7 + rng() * 0.6));
+    position.set(tx, terrainHeight(tx, tz) + 0.55 * scale.y * 0.35, tz);
+    matrix.compose(position, quat, scale);
+    // Vert sombre désaturé, tirant sur le brun sec : herbe du désert.
+    var tg = 0.16 + rng() * 0.1;
+    tuffs.push({ matrix: matrix.clone(), color: new THREE.Color(tg * (0.7 + rng() * 0.2), tg, tg * (0.45 + rng() * 0.15)) });
+    made++;
+  }
+  var tuffMesh = new THREE.InstancedMesh(tuffGeo, tuffMaterial, tuffs.length);
+  for (i = 0; i < tuffs.length; i++) {
+    tuffMesh.setMatrixAt(i, tuffs[i].matrix);
+    tuffMesh.setColorAt(i, tuffs[i].color);
+  }
+  tuffMesh.instanceMatrix.needsUpdate = true;
+  if (tuffMesh.instanceColor) tuffMesh.instanceColor.needsUpdate = true;
+  group.add(tuffMesh);
+
+  return { group: group };
 
   return { group: group };
 }
