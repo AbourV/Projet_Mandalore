@@ -3369,10 +3369,13 @@ function Player(camera, domElement, rockColliders) {
   this.isLocked = false;
   this.yaw = 0;
   this.pitch = 0;
-  // Endurance du sprint : niveau normalisé 0..1 et dernière valeur affichée,
-  // pour ne retoucher le DOM de la barre qu'au changement visible.
+  // Endurance du sprint : niveau normalisé 0..1, état épuisé (sprint bloqué
+  // jusqu'au plein rechargement) et dernières valeurs affichées, pour ne
+  // retoucher le DOM de la barre qu'au changement visible.
   this.stamina = 1;
+  this.exhausted = false;
   this.staminaShown = -1;
+  this.exhaustedShown = null;
   // Spawn devant l'arche d'entrée de la nouvelle colonie : le regard plonge
   // dans le chenal vers le marché et les berges habitées.
   this.position = new THREE.Vector3(9, terrainHeight(9, -36) + EYE_HEIGHT, -36);
@@ -3403,11 +3406,15 @@ Player.prototype.update = function (delta) {
   var strafeInput = (this.keys['KeyD'] ? 1 : 0) - (this.keys['KeyA'] ? 1 : 0);
   // Sprint tant qu'il reste de l'endurance : la barre se vide pendant
   // l'effort et se recharge dès qu'on cesse de sprinter, même à l'arrêt.
+  // Quand elle tombe à zéro, le joueur est épuisé : plus de sprint du tout
+  // tant que la barre n'est pas revenue à 100 % (anti-scintillement).
   var wantsSprint = (this.keys['ShiftLeft'] || this.keys['ShiftRight']) && (forwardInput !== 0 || strafeInput !== 0);
-  var sprinting = wantsSprint && this.stamina > 0;
+  var sprinting = wantsSprint && !this.exhausted && this.stamina > 0;
   this.stamina = Math.max(0, Math.min(1, this.stamina + (sprinting ? -delta / STAMINA_DRAIN_TIME : delta / STAMINA_REGEN_TIME)));
+  if (this.stamina <= 0) this.exhausted = true;
+  else if (this.exhausted && this.stamina >= 1) this.exhausted = false;
+  var speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
   if (forwardInput !== 0 || strafeInput !== 0) {
-    var speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
     var sinYaw = Math.sin(this.yaw);
     var cosYaw = Math.cos(this.yaw);
     var dx = -sinYaw * forwardInput + cosYaw * strafeInput;
@@ -3433,12 +3440,16 @@ Player.prototype.update = function (delta) {
   this.position.y += (targetY - this.position.y) * Math.min(1, delta * 10);
   this.camera.position.copy(this.position);
   this.camera.rotation.set(this.pitch, this.yaw, 0);
-  // Barre d'endurance : largeur du remplissage mise à jour seulement quand
-  // la valeur visible change réellement.
-  if (Math.abs(this.stamina - this.staminaShown) > 0.005) {
+  // Barre d'endurance : largeur et couleur (rouge léger quand épuisé)
+  // mises à jour seulement quand la valeur visible change réellement.
+  if (Math.abs(this.stamina - this.staminaShown) > 0.005 || this.exhausted !== this.exhaustedShown) {
     this.staminaShown = this.stamina;
+    this.exhaustedShown = this.exhausted;
     var fill = document.getElementById('stamina-fill');
-    if (fill) fill.style.width = (this.stamina * 100).toFixed(1) + '%';
+    if (fill) {
+      fill.style.width = (this.stamina * 100).toFixed(1) + '%';
+      fill.style.background = this.exhausted ? '#ff9a8a' : '#fff';
+    }
   }
   if (this.isLocked) {
     var p = this.camera.position;
