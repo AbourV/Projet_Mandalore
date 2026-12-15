@@ -12,6 +12,17 @@
   #hud-info { font-size: 12px; margin-top: 4px; opacity: .65; }
   #stamina-bar { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); width: 220px; height: 8px; background: rgba(0,0,0,.45); border-radius: 4px; overflow: hidden; pointer-events: none; }
   #stamina-fill { height: 100%; width: 100%; background: #fff; border-radius: 4px; }
+  #equip-wheel { position: fixed; top: 50%; left: 50%; width: 400px; height: 400px; margin: -200px 0 0 -200px; border-radius: 50%; background: rgba(24,21,18,.82); display: none; pointer-events: none; }
+  #equip-wheel.open { display: block; }
+  .equip-divider { position: absolute; top: 0; left: 50%; width: 2px; height: 100%; margin-left: -1px; background: rgba(255,255,255,.08); }
+  .equip-slot { position: absolute; top: 50%; left: 50%; width: 88px; height: 88px; margin: -44px 0 0 -44px; border-radius: 12px; background: rgba(255,255,255,.06); text-align: center; }
+  .equip-slot.selected { background: rgba(255,255,255,.16); box-shadow: 0 0 0 2px rgba(255,255,255,.35); }
+  .equip-slot .num { position: absolute; top: -12px; right: -12px; width: 26px; height: 26px; line-height: 26px; border-radius: 6px; background: #fff; color: #22201d; font-weight: 600; font-size: 13px; font-family: 'Segoe UI', system-ui, sans-serif; }
+  .equip-slot .label { margin-top: 36px; font-size: 12px; color: #cfc9c0; font-family: 'Segoe UI', system-ui, sans-serif; }
+  #equip-center { position: absolute; top: 50%; left: 50%; width: 156px; height: 156px; margin: -78px 0 0 -78px; border-radius: 50%; background: rgba(15,13,11,.88); text-align: center; font-family: 'Segoe UI', system-ui, sans-serif; color: #e8d5c4; }
+  #equip-center .title { margin-top: 44px; font-size: 13px; letter-spacing: 2px; text-transform: uppercase; opacity: .8; }
+  #equip-center .item { margin-top: 8px; font-size: 15px; font-weight: 600; min-height: 20px; }
+  #equip-center .hint { margin-top: 8px; font-size: 11px; opacity: .5; }
 </style>
 </head>
 <body>
@@ -21,6 +32,7 @@
   <div id="hud-info">Chargement…</div>
 </div>
 <div id="stamina-bar"><div id="stamina-fill"></div></div>
+<div id="equip-wheel"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 var EYE_HEIGHT = 1.7;
@@ -3508,6 +3520,96 @@ try {
 } catch (error) {
   showInfo('Erreur au démarrage de la scène : ' + error.message, true);
 }
+
+// Roue d'équipement : inventaire circulaire ouvert avec Tab, sélection aux touches 1 à 6.
+// Aucun objet pour l'instant : les emplacements affichent « Vide », le centre reste réservé
+// aux détails de l'objet sélectionné. Construite paresseusement au premier affichage.
+(function () {
+  var wheel = document.getElementById('equip-wheel');
+  var built = false;
+  var open = false;
+  var selected = 0;
+  // Définition des objets équipables, vide pour l'instant (un par emplacement).
+  var slotDefs = [null, null, null, null, null, null];
+  var slotEls = [];
+  var centerItem = null;
+
+  // Construit une seule fois les dividers, les emplacements et le centre de la roue.
+  function build() {
+    if (built) return;
+    built = true;
+    for (var i = 0; i < 6; i++) {
+      var divider = document.createElement('div');
+      divider.className = 'equip-divider';
+      divider.style.transform = 'rotate(' + (i * 30) + 'deg)';
+      wheel.appendChild(divider);
+    }
+    for (var j = 0; j < slotDefs.length; j++) {
+      var angle = j * 60 - 90;
+      var slot = document.createElement('div');
+      slot.className = 'equip-slot';
+      // Position en cercle : rotation puis translation radiale, puis remise à plat du contenu.
+      slot.style.transform = 'rotate(' + angle + 'deg) translate(130px) rotate(' + (-angle) + 'deg)';
+      var num = document.createElement('div');
+      num.className = 'num';
+      num.textContent = String(j + 1);
+      var label = document.createElement('div');
+      label.className = 'label';
+      label.textContent = 'Vide';
+      slot.appendChild(num);
+      slot.appendChild(label);
+      wheel.appendChild(slot);
+      slotEls.push(slot);
+    }
+    var center = document.createElement('div');
+    center.id = 'equip-center';
+    var title = document.createElement('div');
+    title.className = 'title';
+    title.textContent = 'Équipement';
+    centerItem = document.createElement('div');
+    centerItem.className = 'item';
+    var hint = document.createElement('div');
+    hint.className = 'hint';
+    hint.textContent = '1-6 pour choisir · Tab pour fermer';
+    center.appendChild(title);
+    center.appendChild(centerItem);
+    center.appendChild(hint);
+    wheel.appendChild(center);
+    refresh();
+  }
+
+  // Met à jour le surlignage des emplacements et le texte central.
+  function refresh() {
+    for (var i = 0; i < slotEls.length; i++) {
+      slotEls[i].classList.toggle('selected', i === selected);
+      var label = slotEls[i].querySelector('.label');
+      label.textContent = slotDefs[i] ? slotDefs[i].name : 'Vide';
+    }
+    centerItem.textContent = slotDefs[selected] ? slotDefs[selected].name : 'Vide';
+  }
+
+  // Ouvre ou ferme la roue en reconstruisant le DOM au premier affichage.
+  function toggle() {
+    open = !open;
+    if (open) build();
+    wheel.classList.toggle('open', open);
+  }
+
+  window.addEventListener('keydown', function (event) {
+    if (event.code === 'Tab') {
+      event.preventDefault();
+      toggle();
+      return;
+    }
+    if (!open) return;
+    var digit = event.code.match(/^Digit([1-6])$/);
+    if (digit) {
+      selected = parseInt(digit[1], 10) - 1;
+      refresh();
+    }
+  });
+})();
+
 </script>
 </body>
 </html>
