@@ -1860,6 +1860,8 @@ function createTrenchColony() {
   // Tissus suspendus (fanions des câbles) et horloge de leur oscillation.
   var clothPieces = [];
   var clothTime = 0;
+  // Panaches de fumée des braseros de la rue, plus courts que les fumerolles.
+  var brazierPlumes = [];
   // Aléa partagé du garnissage : détermine auvents, lampes de façade, coupoles
   // de toit et antennes de chaque habitation, de façon déterministe.
   var rng = makeRng(SEED * 19 + 5);
@@ -1883,6 +1885,11 @@ function createTrenchColony() {
   // Marchandises des étals : défini une fois pour que la fusion ne crée
   // pas un maillage par étal.
   var goodsMaterial = new THREE.MeshStandardMaterial({ color: 0xa8622f, roughness: 0.85, metalness: 0 });
+  // Braises des braseros : cœur émissif chaud visible dès la pénombre.
+  var emberMaterial = new THREE.MeshStandardMaterial({ color: 0x30140a, emissive: 0xff5a20, emissiveIntensity: 1.8, roughness: 0.8 });
+  // Texture de fumée partagée par les fumerolles et les braseros : créée
+  // avant le garnissage, qui pose des panaches dès la construction.
+  var smokeTexture = createSmokeTexture();
 
   // Réserve de géométrie statique : chaque pièce figée (maisons, coupoles,
   // caisses, étals...) est cuite en coordonnées monde puis fusionnée en un
@@ -2157,6 +2164,26 @@ function createTrenchColony() {
       mark.position.set(w * 0.3, sill + 2.78, -d / 2 - 0.1);
       bakeInto(house, mark);
     }
+    // Échelle de toit appuyée contre la façade : accès rustique aux
+    // toitures-terrasses habitées, comme sur les refs.
+    if (rng() < 0.35) {
+      var ladderLen = h - sill + 0.7;
+      // Base locale de l'échelle, inclinée pour que le haut touche le mur
+      // et le pied s'écarte dans la rue.
+      var ladder = new THREE.Group();
+      ladder.position.set(w * 0.3, sill, -d / 2 - 0.3);
+      ladder.rotation.x = 0.14;
+      for (var lr = 0; lr < 2; lr++) {
+        var rail = new THREE.Mesh(new THREE.BoxGeometry(0.07, ladderLen, 0.07), woodMaterial);
+        rail.position.set(lr ? 0.22 : -0.22, ladderLen / 2, 0);
+        bakeInto(ladder, rail);
+      }
+      for (var rung = 0; rung < 4; rung++) {
+        var bar = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.06, 0.06), woodMaterial);
+        bar.position.set(0, 0.5 + rung * (ladderLen - 1) / 3, 0);
+        bakeInto(ladder, bar);
+      }
+    }
     colliders.push({ x: x, z: z, r: Math.max(w, d) * 0.6 });
   }
 
@@ -2234,6 +2261,12 @@ function createTrenchColony() {
     var table = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.1, 1.2), woodMaterial);
     table.position.y = 0.95;
     bakeInto(stall, table);
+    // Tapis du marchand étalé au pied de la table, sur le sol du lit.
+    var rug = new THREE.Mesh(new THREE.PlaneGeometry(2.4, 1.7), redClothMaterial);
+    rug.rotation.x = -Math.PI / 2;
+    rug.rotation.z = (rng() - 0.5) * 0.4;
+    rug.position.set(0, 0.04, 0.5);
+    bakeInto(stall, rug);
     // Marchandises : fruits ronds et paquetages carrés sur la table.
     for (var g = 0; g < 3; g++) {
       var good = g % 2
@@ -2328,6 +2361,93 @@ function createTrenchColony() {
     var globe = new THREE.Mesh(new THREE.SphereGeometry(0.3, 10, 8), windowMaterial);
     globe.position.set(x, y + 3.6, z);
     bakeInto(group, globe);
+    colliders.push({ x: x, z: z, r: 0.4 });
+  }
+
+  // Brasero de la rue : bol de métal sur trépied, braises émissives, lueur
+  // chaude portée au sol et panache de fumée fine animé dans update.
+  function addBrazier(x, z) {
+    var y = meshHeightAt(x, z) + 0.08;
+    // Trépied : trois pieds inclinés portant le bol à hauteur d'homme assis.
+    for (var leg = 0; leg < 3; leg++) {
+      var angle = leg * Math.PI * 2 / 3;
+      var legMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.05, 1.0, 5), metalMaterial);
+      legMesh.position.set(x + Math.cos(angle) * 0.28, y + 0.42, z + Math.sin(angle) * 0.28);
+      legMesh.rotation.set(Math.sin(angle) * 0.3, 0, -Math.cos(angle) * 0.3);
+      bakeInto(group, legMesh);
+    }
+    var bowl = new THREE.Mesh(new THREE.CylinderGeometry(0.5, 0.3, 0.3, 12), metalMaterial);
+    bowl.position.set(x, y + 0.95, z);
+    bakeInto(group, bowl);
+    var embers = new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.38, 0.08, 12), emberMaterial);
+    embers.position.set(x, y + 1.08, z);
+    bakeInto(group, embers);
+    // Lueur chaude de faible portée : réchauffe le pavé autour du foyer.
+    var glow = new THREE.PointLight(0xff8030, 0.7, 9, 1.6);
+    glow.position.set(x, y + 1.5, z);
+    group.add(glow);
+    // Panache de fumée fine, plus court et discret que celui des fumerolles.
+    var puffs = [];
+    for (var pp = 0; pp < SMOKE_PUFFS_PER_PLUME; pp++) {
+      var puffMaterial = new THREE.SpriteMaterial({ map: smokeTexture, transparent: true, depthWrite: false, opacity: 0 });
+      var puffSprite = new THREE.Sprite(puffMaterial);
+      group.add(puffSprite);
+      puffs.push({ sprite: puffSprite, phase: pp / SMOKE_PUFFS_PER_PLUME });
+    }
+    brazierPlumes.push({ x: x, z: z, baseY: y + 1.25, drift: (rng() - 0.5) * 1.2, puffs: puffs });
+    colliders.push({ x: x, z: z, r: 0.6 });
+  }
+
+  // Échafaudage de chantier : quatre montants, deux planchers et contrefiches
+  // diagonales, planté sur la berge comme une réparation en cours.
+  function addScaffold(t, side, dist) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var tangent = { x: -n.z, z: n.x };
+    var x = p.x + n.x * side * dist, z = p.z + n.z * side * dist;
+    var y = terrainHeight(x, z);
+    // Base orientée le long de la rue, comme les étals.
+    var scaffold = new THREE.Group();
+    scaffold.position.set(x, y, z);
+    scaffold.rotation.y = Math.atan2(-tangent.z, tangent.x);
+    for (var px = 0; px < 2; px++) {
+      for (var pz = 0; pz < 2; pz++) {
+        var post = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 4.2, 6), woodMaterial);
+        post.position.set(px ? 1.1 : -1.1, 2.1, pz ? 0.9 : -0.9);
+        bakeInto(scaffold, post);
+      }
+    }
+    for (var lvl = 0; lvl < 2; lvl++) {
+      var deck = new THREE.Mesh(new THREE.BoxGeometry(2.5, 0.08, 2.1), woodMaterial);
+      deck.position.y = 1.6 + lvl * 1.7;
+      bakeInto(scaffold, deck);
+    }
+    for (var br = 0; br < 2; br++) {
+      var brace = new THREE.Mesh(new THREE.BoxGeometry(0.07, 2.6, 0.07), woodMaterial);
+      brace.position.set(0, 2.1, br ? 0.9 : -0.9);
+      brace.rotation.z = br ? 0.62 : -0.62;
+      bakeInto(scaffold, brace);
+    }
+    colliders.push({ x: x, z: z, r: 1.6 });
+  }
+
+  // Panneau directionnel : poteau de bois portant deux flèches à hauteurs et
+  // orientations différentes, chaque pastille claire annonçant une direction.
+  function addSignpost(x, z, rot) {
+    var y = terrainHeight(x, z);
+    var post = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 2.8, 6), woodMaterial);
+    post.position.set(x, y + 1.4, z);
+    bakeInto(group, post);
+    for (var a = 0; a < 2; a++) {
+      var ang = rot + (a ? 2.2 : -0.7);
+      var arrow = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.3, 0.06), woodMaterial);
+      arrow.position.set(x, y + 1.95 + a * 0.5, z);
+      arrow.rotation.y = ang;
+      bakeInto(group, arrow);
+      // Pastille claire décalée vers la pointe de la flèche.
+      var mark = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.12, 0.08), whiteMaterial);
+      mark.position.set(x + Math.cos(ang) * 0.3, y + 1.95 + a * 0.5, z - Math.sin(ang) * 0.3);
+      bakeInto(group, mark);
+    }
     colliders.push({ x: x, z: z, r: 0.4 });
   }
 
@@ -2535,6 +2655,25 @@ function createTrenchColony() {
     addLampPost(lp.x + lpN.x * lside * 9.2, lp.z + lpN.z * lside * 9.2);
   }
 
+  // Braseros fumants posés sur le pavé, alternés d'un bord à l'autre :
+  // la rue vit jusque dans la pénombre.
+  for (var bt = 0.18; bt < 0.85; bt += 0.16) {
+    var bp = trenchPoint(bt), bn = trenchNormal(bt);
+    var bside = Math.round(bt / 0.16) % 2 ? 1 : -1;
+    addBrazier(bp.x + bn.x * bside * 6.4, bp.z + bn.z * bside * 6.4);
+  }
+
+  // Échafaudages de chantier sur les berges, à distance des étals.
+  addScaffold(0.26, 1, 12.5);
+  addScaffold(0.47, -1, 12);
+  addScaffold(0.68, 1, 13);
+
+  // Panneaux directionnels aux portes de la ville et à mi-rue.
+  var sg = trenchPoint(0.06), sgN = trenchNormal(0.06);
+  addSignpost(sg.x + sgN.x * 6, sg.z + sgN.z * 6, rng() * 3);
+  var sg2 = trenchPoint(0.5), sg2N = trenchNormal(0.5);
+  addSignpost(sg2.x - sg2N.x * 6.5, sg2.z - sg2N.z * 6.5, rng() * 3);
+
   // Câbles à fanions tendus au-dessus de la rue, en série comme les fils
   // qui se croisent au-dessus des ruelles des références.
   addCrossCable(0.2, 1.2);
@@ -2556,7 +2695,6 @@ function createTrenchColony() {
   // les fumerolles de la plaine : des bouffées recyclées qui montent,
   // s'élargissent et fondent, animées dans update. Le tableau des panaches
   // doit exister avant l'appel ci-dessous.
-  var smokeTexture = createSmokeTexture();
   var trenchPlumes = [];
   addTrenchFumaroles();
   addStreetGlow();
@@ -2611,6 +2749,21 @@ function createTrenchColony() {
         var scale = 2 + t * 9;
         puff.sprite.scale.set(scale, scale, 1);
         puff.sprite.material.opacity = 0.3 * Math.sin(t * Math.PI);
+      }
+    }
+    // Panaches des braseros : montée basse et bouffées resserrées, la
+    // fumée d'un foyer de rue reste près des toits.
+    for (var bp2 = 0; bp2 < brazierPlumes.length; bp2++) {
+      var fire = brazierPlumes[bp2];
+      for (var fp2 = 0; fp2 < fire.puffs.length; fp2++) {
+        var ember = fire.puffs[fp2];
+        ember.phase += delta / (SMOKE_LIFETIME * 0.45);
+        if (ember.phase >= 1) ember.phase -= 1;
+        var et = ember.phase;
+        ember.sprite.position.set(fire.x + fire.drift * et * 3, fire.baseY + et * 5, fire.z);
+        var escale = 0.5 + et * 2.2;
+        ember.sprite.scale.set(escale, escale, 1);
+        ember.sprite.material.opacity = 0.24 * Math.sin(et * Math.PI);
       }
     }
   }
