@@ -1894,6 +1894,8 @@ function createTrenchColony() {
   // générateurs (pulsation d'emissive), animés dans update.
   var fanPieces = [];
   var blinkers = [];
+  // Rotors des éoliennes à axe vertical : tournés lentement dans update.
+  var windTurbines = [];
   // Aléa partagé du garnissage : détermine auvents, lampes de façade, coupoles
   // de toit et antennes de chaque habitation, de façon déterministe.
   var rng = makeRng(SEED * 19 + 5);
@@ -3004,6 +3006,51 @@ function createTrenchColony() {
     colliders.push({ x: x, z: z, r: 6.5 });
   }
 
+  // Éolienne à axe vertical : mât gris sur socle boulonné, coiffé d'un rotor
+  // à trois pales rubans enroulées en hélice, tourné lentement dans update.
+  function addWindTurbine(x, z) {
+    var ground = terrainHeight(x, z);
+    var turbine = new THREE.Group();
+    // Socle et moyeu : double embase métallique posée au sol.
+    var pad = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.3, 0.3, 14), metalMaterial);
+    pad.position.y = 0.15;
+    turbine.add(pad);
+    var hub = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.6, 0.5, 12), metalMaterial);
+    hub.position.y = 0.55;
+    turbine.add(hub);
+    // Mât central qui dépasse légèrement du haut du rotor.
+    var mast = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 5.8, 10), whiteMaterial);
+    mast.position.y = 3.7;
+    turbine.add(mast);
+    // Pale ruban : un plan rectangulaire dont les sommets sont enroulés en
+    // spirale autour de l'axe (rayon constant, angle proportionnel à la
+    // hauteur) ; la même géométrie sert aux trois pales, déphasées de 120°.
+    var bladeHeight = 4.4, bladeChord = 1.0, bladeRadius = 0.62, twist = 2.4;
+    var bladeGeo = new THREE.PlaneGeometry(bladeChord, bladeHeight, 1, 12);
+    var pos = bladeGeo.attributes.position;
+    for (var v = 0; v < pos.count; v++) {
+      var vy = pos.getY(v) + bladeHeight / 2;
+      var ang = twist * (vy / bladeHeight);
+      var r = bladeRadius + pos.getX(v);
+      pos.setX(v, r * Math.sin(ang));
+      pos.setZ(v, r * Math.cos(ang));
+    }
+    bladeGeo.computeVertexNormals();
+    var bladeMaterial = new THREE.MeshStandardMaterial({ color: 0xb8bcc0, roughness: 0.5, metalness: 0.6, side: THREE.DoubleSide });
+    var rotor = new THREE.Group();
+    for (var b = 0; b < 3; b++) {
+      var blade = new THREE.Mesh(bladeGeo, bladeMaterial);
+      blade.rotation.y = b * Math.PI * 2 / 3;
+      rotor.add(blade);
+    }
+    rotor.position.y = 1.5;
+    turbine.add(rotor);
+    windTurbines.push({ rotor: rotor, speed: 0.35 + rng() * 0.4 });
+    turbine.position.set(x, ground, z);
+    group.add(turbine);
+    colliders.push({ x: x, z: z, r: 1.4 });
+  }
+
   // Speeder garé près de l'entrée : fuseau blanc, nez effilé entre deux bras
   // directeurs, selle, guidon, turbines arrière et patins au sol.
   function addParkedSpeeder(x, z, rot, lift) {
@@ -3106,6 +3153,17 @@ function createTrenchColony() {
   addSolarArray(sp.x + spN.x * 46, sp.z + spN.z * 46, 0.4);
   var sp2 = trenchPoint(0.86), sp2N = trenchNormal(0.86);
   addSolarArray(sp2.x + sp2N.x * 44, sp2.z + sp2N.z * 44, -0.3);
+
+  // Éoliennes à axe vertical sur le plateau, en alternance de part et
+  // d'autre de la rue, à l'écart des fronts bâtis.
+  var wtA = trenchPoint(0.08), wtAN = trenchNormal(0.08);
+  addWindTurbine(wtA.x + wtAN.x * 24, wtA.z + wtAN.z * 24);
+  var wtB = trenchPoint(0.32), wtBN = trenchNormal(0.32);
+  addWindTurbine(wtB.x - wtBN.x * 26, wtB.z - wtBN.z * 26);
+  var wtC = trenchPoint(0.58), wtCN = trenchNormal(0.58);
+  addWindTurbine(wtC.x + wtCN.x * 25, wtC.z + wtCN.z * 25);
+  var wtD = trenchPoint(0.8), wtDN = trenchNormal(0.8);
+  addWindTurbine(wtD.x - wtDN.x * 27, wtD.z - wtDN.z * 27);
 
   // Encombrement du marché : étals, caisses, barils, stands de nourriture,
   // bonbonnes, sièges et pièces de droïde serrés contre les façades des deux
@@ -3289,6 +3347,10 @@ function createTrenchColony() {
     // Pales des extracteurs d'air : rotation continue, vitesse propre.
     for (var fi = 0; fi < fanPieces.length; fi++) {
       fanPieces[fi].spinner.rotation.z += delta * fanPieces[fi].speed;
+    }
+    // Rotors des éoliennes : rotation lente et régulière autour du mât.
+    for (var wt = 0; wt < windTurbines.length; wt++) {
+      windTurbines[wt].rotor.rotation.y += delta * windTurbines[wt].speed;
     }
     // Voyants de marche des générateurs : pulsation lente et déphasée.
     for (var bl = 0; bl < blinkers.length; bl++) {
