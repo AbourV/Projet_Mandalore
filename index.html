@@ -3012,20 +3012,20 @@ function createTrenchColony() {
     var ground = terrainHeight(x, z);
     var turbine = new THREE.Group();
     // Socle et moyeu : double embase métallique posée au sol.
-    var pad = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.3, 0.3, 14), metalMaterial);
-    pad.position.y = 0.15;
+    var pad = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2, 0.45, 14), metalMaterial);
+    pad.position.y = 0.22;
     turbine.add(pad);
-    var hub = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.6, 0.5, 12), metalMaterial);
-    hub.position.y = 0.55;
+    var hub = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.85, 0.7, 12), metalMaterial);
+    hub.position.y = 0.8;
     turbine.add(hub);
     // Mât central qui dépasse légèrement du haut du rotor.
-    var mast = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 5.8, 10), whiteMaterial);
-    mast.position.y = 3.7;
+    var mast = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.2, 8.6, 10), whiteMaterial);
+    mast.position.y = 5.4;
     turbine.add(mast);
     // Pale ruban : un plan rectangulaire dont les sommets sont enroulés en
     // spirale autour de l'axe (rayon constant, angle proportionnel à la
     // hauteur) ; la même géométrie sert aux trois pales, déphasées de 120°.
-    var bladeHeight = 4.4, bladeChord = 1.0, bladeRadius = 0.62, twist = 2.4;
+    var bladeHeight = 6.6, bladeChord = 1.5, bladeRadius = 0.92, twist = 2.4;
     var bladeGeo = new THREE.PlaneGeometry(bladeChord, bladeHeight, 1, 12);
     var pos = bladeGeo.attributes.position;
     for (var v = 0; v < pos.count; v++) {
@@ -3043,12 +3043,12 @@ function createTrenchColony() {
       blade.rotation.y = b * Math.PI * 2 / 3;
       rotor.add(blade);
     }
-    rotor.position.y = 1.5;
+    rotor.position.y = 2.2;
     turbine.add(rotor);
     windTurbines.push({ rotor: rotor, speed: 0.35 + rng() * 0.4 });
     turbine.position.set(x, ground, z);
     group.add(turbine);
-    colliders.push({ x: x, z: z, r: 1.4 });
+    colliders.push({ x: x, z: z, r: 2 });
   }
 
   // Speeder garé près de l'entrée : fuseau blanc, nez effilé entre deux bras
@@ -3154,16 +3154,16 @@ function createTrenchColony() {
   var sp2 = trenchPoint(0.86), sp2N = trenchNormal(0.86);
   addSolarArray(sp2.x + sp2N.x * 44, sp2.z + sp2N.z * 44, -0.3);
 
-  // Éoliennes à axe vertical sur le plateau, en alternance de part et
-  // d'autre de la rue, à l'écart des fronts bâtis.
+  // Éoliennes à axe vertical sur la plaine ouverte, en alternance de part et
+  // d'autre de la rue, loin des fronts bâtis et des champs solaires.
   var wtA = trenchPoint(0.08), wtAN = trenchNormal(0.08);
-  addWindTurbine(wtA.x + wtAN.x * 24, wtA.z + wtAN.z * 24);
+  addWindTurbine(wtA.x + wtAN.x * 58, wtA.z + wtAN.z * 58);
   var wtB = trenchPoint(0.32), wtBN = trenchNormal(0.32);
-  addWindTurbine(wtB.x - wtBN.x * 26, wtB.z - wtBN.z * 26);
+  addWindTurbine(wtB.x - wtBN.x * 62, wtB.z - wtBN.z * 62);
   var wtC = trenchPoint(0.58), wtCN = trenchNormal(0.58);
-  addWindTurbine(wtC.x + wtCN.x * 25, wtC.z + wtCN.z * 25);
+  addWindTurbine(wtC.x + wtCN.x * 60, wtC.z + wtCN.z * 60);
   var wtD = trenchPoint(0.8), wtDN = trenchNormal(0.8);
-  addWindTurbine(wtD.x - wtDN.x * 27, wtD.z - wtDN.z * 27);
+  addWindTurbine(wtD.x - wtDN.x * 57, wtD.z - wtDN.z * 57);
 
   // Encombrement du marché : étals, caisses, barils, stands de nourriture,
   // bonbonnes, sièges et pièces de droïde serrés contre les façades des deux
