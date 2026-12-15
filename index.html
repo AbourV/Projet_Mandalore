@@ -3716,17 +3716,57 @@ try {
       }
     });
     // HUD des jumelles : bande de cap et azimut suivent la caméra quand les
-    // jumelles sont enfilées ; le zoom reste décoratif (X1.0) pour l'instant.
+    // jumelles sont enfilées ; la molette règle un zoom par crans de 0.5
+    // (de X1.0 à X3.0) en resserrant le fov, comme une vraie lunette.
     var binocOverlay = document.getElementById('binoc-overlay');
     var binocTapeStrip = document.getElementById('binoc-tape-strip');
     var binocCardinal = document.getElementById('binoc-cardinal');
     var binocAzValue = document.getElementById('binoc-az-value');
     var binocAzTick = document.getElementById('binoc-az-tick');
+    var binocZoomValue = document.getElementById('binoc-zoom-value');
+    var binocZoomTick = document.getElementById('binoc-zoom-tick');
     var BINOC_PX_PER_DEG = 16 / 5; // un tick de la bande tous les 5°
     var BINOC_CARDINALS = ['NORD', 'NORD-EST', 'EST', 'SUD-EST', 'SUD', 'SUD-OUEST', 'OUEST', 'NORD-OUEST'];
+    var BINOC_BASE_FOV = 60; // fov de la caméra au repos
+    var binocZoom = 1;       // zoom effectif, interpolé vers le cran visé
+    var binocZoomTarget = 1; // cran visé : 1.0, 1.5, 2.0, 2.5 ou 3.0
+    // Resserre le fov de la caméra pour un zoom donné et rafraîchit la matrice.
+    function applyBinocFov() {
+      engine.camera.fov = BINOC_BASE_FOV / binocZoom;
+      engine.camera.updateProjectionMatrix();
+    }
+    // Enfile ou retire les jumelles ; au retrait, le zoom revient à X1.0.
+    function toggleBinocs() {
+      var open = binocOverlay.classList.toggle('open');
+      if (!open) {
+        binocZoom = 1;
+        binocZoomTarget = 1;
+        applyBinocFov();
+        binocZoomValue.textContent = 'X1.0';
+        binocZoomTick.style.top = '346px';
+      }
+    }
+    window.addEventListener('keydown', function (event) {
+      if (event.code === 'KeyB') toggleBinocs();
+    });
+    window.addEventListener('wheel', function (event) {
+      if (!binocOverlay.classList.contains('open')) return;
+      event.preventDefault();
+      var step = event.deltaY < 0 ? 0.5 : -0.5;
+      binocZoomTarget = Math.min(3, Math.max(1, binocZoomTarget + step));
+    }, { passive: false });
     engine.add({
-      update: function () {
+      update: function (delta) {
+        // Zoom interpolé vers le cran visé, fov et échelle ZOOM à suivre ;
+        // hors jumelles, rien à mettre à jour.
         if (!binocOverlay.classList.contains('open')) return;
+        if (binocZoom !== binocZoomTarget) {
+          binocZoom += (binocZoomTarget - binocZoom) * Math.min(1, delta * 8);
+          if (Math.abs(binocZoomTarget - binocZoom) < 0.005) binocZoom = binocZoomTarget;
+          applyBinocFov();
+          binocZoomValue.textContent = 'X' + binocZoom.toFixed(1);
+          binocZoomTick.style.top = (346 + ((binocZoom - 1) / 2) * 352) + 'px';
+        }
         engine.camera.getWorldDirection(minimapForward);
         var yawDeg = Math.atan2(minimapForward.x, -minimapForward.z) * 180 / Math.PI;
         if (yawDeg < 0) yawDeg += 360;
@@ -3862,14 +3902,8 @@ try {
   });
 })();
 
-// Jumelles : overlay esthétique enfilé et retiré avec B. Sans fonction pour
-// l'instant (zoom et télémètre à venir) : il habille seulement la vue.
-(function () {
-  var overlay = document.getElementById('binoc-overlay');
-  window.addEventListener('keydown', function (event) {
-    if (event.code === 'KeyB') overlay.classList.toggle('open');
-  });
-})();
+// Jumelles : l'overlay est enfilé avec B et le zoom se règle à la molette ;
+// la logique complète (état, fov, échelles) vit dans le bloc de démarrage.
 
 </script>
 </body>
