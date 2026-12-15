@@ -100,6 +100,12 @@ var SUN_ELEVATION = 0.2;
 var SUN_DISK_SIZE = 140;
 var SUN_LIGHT_COLOR = 0xffc890;
 var SUN_LIGHT_INTENSITY = 1.1;
+// Cycle jour/nuit : une journée complète dure DAY_CYCLE_SECONDS, le soleil
+// culmine à DAY_SUN_ELEVATION_MAX radians et l'éclairage émissif du village
+// (vitrages, braises) est renforcé de NIGHT_EMISSIVE_BOOST la nuit venue.
+var DAY_CYCLE_SECONDS = 360;
+var DAY_SUN_ELEVATION_MAX = 0.85;
+var NIGHT_EMISSIVE_BOOST = 0.6;
 var TERRAIN_SIZE = 2000;
 var TERRAIN_SEGMENTS = 426;
 // Répétitions de la texture de sol : 60 donne une période de 33 m, assez large
@@ -397,6 +403,28 @@ function createSunDisk(direction) {
   sprite.position.copy(direction).multiplyScalar(SKY_DOME_RADIUS * 0.93);
   sprite.scale.set(SUN_DISK_SIZE, SUN_DISK_SIZE, 1);
   return sprite;
+}
+
+// Crée la voûte étoilée : un nuage de points réparti sur la sphère céleste,
+// toujours au-dessus de l'horizon. Enfant du dôme, son opacité est pilotée
+// par le cycle jour/nuit (invisible en plein jour).
+function createStars() {
+  var COUNT = 420;
+  var positions = new Float32Array(COUNT * 3);
+  for (var i = 0; i < COUNT; i++) {
+    // Répartition uniforme sur la demi-sphère : latitude par racine carrée
+    // pour éviter l'entassement au zénith, légèrement relevée au-dessus du sol.
+    var u = Math.random();
+    var phi = Math.random() * Math.PI * 2;
+    var r = Math.sqrt(1 - u * u);
+    positions[i * 3] = r * Math.cos(phi) * SKY_DOME_RADIUS * 0.92;
+    positions[i * 3 + 1] = u * SKY_DOME_RADIUS * 0.92 + 20;
+    positions[i * 3 + 2] = r * Math.sin(phi) * SKY_DOME_RADIUS * 0.92;
+  }
+  var geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  var material = new THREE.PointsMaterial({ color: 0xcfd8ea, size: 2.4, sizeAttenuation: false, transparent: true, opacity: 0, fog: false, toneMapped: false, depthWrite: false });
+  return new THREE.Points(geometry, material);
 }
 
 function Engine(container) {
@@ -1042,6 +1070,7 @@ function createLensFlare(camera, sunDirection, occluders) {
   var occlusionFade = 0;
   return {
     group: group,
+    ray: ray,
     // Projette le soleil à l'écran, estime le fondu aux bords et replace
     // chaque pièce sur l'axe à distance fixe devant la caméra. La matrice
     // monde de la caméra est rafraîchie d'abord : sans elle, unproject lit
@@ -1049,6 +1078,10 @@ function createLensFlare(camera, sunDirection, occluders) {
     // marchant.
     update: function (delta) {
       camera.updateMatrixWorld();
+      // Le rayon d'occlusion suit le soleil courant : sans ce recalage, il
+      // resterait figé sur sa direction de création pendant que le cycle
+      // jour/nuit déplace l'astre.
+      ray.direction.copy(sunDirection).normalize();
       // Occlusion throttlée : le raycast sur les bâtiments ne tourne que
       // toutes les 150 ms, le terrain est testé analytiquement à chaque test.
       occlusionClock += delta;
@@ -1089,7 +1122,10 @@ function createLensFlare(camera, sunDirection, occluders) {
       // Fenêtre étroite : reflet complet quand le soleil est proche du centre
       // de la vue, éteint dès qu'il s'en écarte (au-delà de 0.6 en NDC).
       var fade = behind ? 0 : 1 - Math.min(Math.max((edge - 0.15) / 0.45, 0), 1);
-      var visible = fade * (1 - occlusionFade);
+      // Force nulle sous l'horizon : le reflet ne doit pas survivre au
+      // coucher du soleil piloté par le cycle jour/nuit.
+      var strength = Math.min(Math.max(sunDirection.y / 0.06, 0), 1);
+      var visible = fade * (1 - occlusionFade) * strength;
       group.visible = visible > 0.01;
       if (!group.visible) return;
       for (var i = 0; i < pieces.length; i++) {
@@ -3515,8 +3551,10 @@ function createWorld(scene, renderer) {
   scene.background = new THREE.Color(SKY_ZENITH);
   scene.fog = new THREE.FogExp2(SKY_HORIZON, 0.0011);
   // Lumière d'ambiance : le rebond du sol est éclairci et renforcé pour que le
-  // terrain dos au soleil reste lisible au lieu de plonger dans le noir.
-  scene.add(new THREE.HemisphereLight(0x9fb2c8, 0x6a5540, 1.2));
+  // terrain dos au soleil reste lisible au lieu de plonger dans le noir. Ses
+  // couleurs et son intensité sont animées par le cycle jour/nuit.
+  var hemi = new THREE.HemisphereLight(0x9fb2c8, 0x6a5540, 1.2);
+  scene.add(hemi);
   // Soleil bas et chaud : sa direction unitaire pilote à la fois la lumière
   // directionnelle et la position du disque visible sur la voûte. Azimut placé
   // face au spawn (vers -z) pour qu'il soit visible dès l'arrivée.
@@ -3554,7 +3592,10 @@ function createWorld(scene, renderer) {
   fill.position.copy(fillDir).multiplyScalar(400);
   scene.add(fill);
   var skyDome = createSkyDome();
-  skyDome.add(createSunDisk(sunDir));
+  var sunDisk = createSunDisk(sunDir);
+  skyDome.add(sunDisk);
+  var stars = createStars();
+  skyDome.add(stars);
   scene.add(skyDome);
   // Les tracés de lave précèdent le terrain : ils creusent les lits dans
   // terrainHeight, puis les rubans sont construits par-dessus.
@@ -3587,7 +3628,93 @@ function createWorld(scene, renderer) {
       }
     });
   });
-  return { skyDome: skyDome, terrain: terrain, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders, oldColony.colliders, trenchColony.colliders), fumaroles: fumaroles, colony: oldColony, trenchColony: trenchColony, sun: sun, sunDir: sunDir };
+  return { skyDome: skyDome, terrain: terrain, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders, oldColony.colliders, trenchColony.colliders), fumaroles: fumaroles, colony: oldColony, trenchColony: trenchColony, sun: sun, sunDir: sunDir, hemi: hemi, fill: fill, sunDisk: sunDisk, stars: stars };
+}
+
+// Anime le cycle jour/nuit : le soleil décrit un arc dans le plan de son
+// azimut fixe, et chaque élément éclairé suit — intensité et teinte des
+// lumières, brume, fond de scène, dôme céleste, disque solaire, étoiles et
+// émissifs du village. Le vecteur sunDir du monde est muté sur place :
+// l'ombre portée et le reflet d'objectif, qui le lisent chaque frame,
+// restent alignés sur l'astre sans code supplémentaire.
+function createDayNightCycle(engine, world) {
+  // Heure du jour en tours complets : 0 aube, 0.25 midi, 0.5 crépuscule,
+  // puis nuit. Départ en fin de matinée, proche de l'éclairage historique.
+  var dayTime = 0.08;
+  // Couleurs de travail préallouées : aucune allocation pendant la boucle.
+  var dayHorizon = new THREE.Color(SKY_HORIZON);
+  var duskHorizon = new THREE.Color(0x8a5232);
+  var nightHorizon = new THREE.Color(0x10141f);
+  var dayDome = new THREE.Color(0xffffff);
+  var duskDome = new THREE.Color(0xc27a4e);
+  var nightDome = new THREE.Color(0x26304a);
+  var daySun = new THREE.Color(SUN_LIGHT_COLOR);
+  var lowSun = new THREE.Color(0xff7a3c);
+  var daySkyBounce = new THREE.Color(0x9fb2c8);
+  var nightSkyBounce = new THREE.Color(0x252f45);
+  var dayGroundBounce = new THREE.Color(0x6a5540);
+  var nightGroundBounce = new THREE.Color(0x0c0a09);
+  var tmp = new THREE.Color();
+  // Relevé des pièces émissives du village (vitrages, braises, feux de
+  // bornes) : une seule traversée, leur intensité de base est mémorisée
+  // puis multipliée par le facteur de nuit à chaque frame.
+  var emissives = [];
+  var seen = [];
+  engine.scene.traverse(function (node) {
+    if (node.isMesh && node.material && node.material.emissiveIntensity > 0 && seen.indexOf(node.material) < 0) {
+      seen.push(node.material);
+      emissives.push({ material: node.material, base: node.material.emissiveIntensity });
+    }
+  });
+  return {
+    update: function (delta) {
+      dayTime = (dayTime + delta / DAY_CYCLE_SECONDS) % 1;
+      var angle = dayTime * Math.PI * 2;
+      var height = Math.sin(angle);
+      var elevation = height * DAY_SUN_ELEVATION_MAX;
+      world.sunDir.set(
+        Math.cos(elevation) * Math.cos(SUN_AZIMUTH),
+        Math.sin(elevation),
+        Math.cos(elevation) * Math.sin(SUN_AZIMUTH)
+      );
+      // Facteurs : jour levé au-dessus de l'horizon, nuit noire dessous,
+      // avec des recouvrements qui dessinent aube et crépuscule. low vaut 1
+      // quand le soleil frôle l'horizon, pour réchauffer teintes et brume.
+      var day = smoothstep(-0.04, 0.22, height);
+      var night = 1 - smoothstep(-0.22, 0.04, height);
+      var low = 1 - smoothstep(0.05, 0.35, height);
+      // Soleil : intensité proportionnelle au jour, teinte cuivrée à l'horizon.
+      world.sun.intensity = SUN_LIGHT_INTENSITY * day;
+      world.sun.color.copy(lowSun).lerp(daySun, 1 - low);
+      // Ambiance hémisphérique et remplissage : froides et faibles la nuit.
+      world.hemi.intensity = lerp(0.22, 1.2, day);
+      world.hemi.color.copy(nightSkyBounce).lerp(daySkyBounce, day);
+      world.hemi.groundColor.copy(nightGroundBounce).lerp(dayGroundBounce, day);
+      world.fill.intensity = lerp(0.18, 0.65, day);
+      // Brume et fond de scène : horizon chaud au crépuscule, bleu-noir la nuit.
+      tmp.copy(duskHorizon).lerp(dayHorizon, 1 - low);
+      tmp.lerp(nightHorizon, night);
+      engine.scene.fog.color.copy(tmp);
+      engine.scene.background.copy(tmp);
+      // Dôme : la couleur du matériau teinte le dégradé peint dans la texture.
+      tmp.copy(duskDome).lerp(dayDome, 1 - low);
+      tmp.lerp(nightDome, night);
+      world.skyDome.material.color.copy(tmp);
+      // Disque solaire : suit l'astre et s'éteint sous l'horizon.
+      world.sunDisk.position.copy(world.sunDir).multiplyScalar(SKY_DOME_RADIUS * 0.93);
+      world.sunDisk.material.opacity = smoothstep(-0.02, 0.06, height);
+      // Étoiles : fondu à la nuit tombée.
+      world.stars.material.opacity = night * 0.9;
+      // Exposition abaissée la nuit pour asseoir l'ambiance sans écraser
+      // les émissifs, qui restent au-dessus du tone mapping.
+      engine.renderer.toneMappingExposure = lerp(1.15, 0.9, night);
+      // Vitrages, lanternes et braises : renforcés la nuit venue.
+      var boost = 1 + night * NIGHT_EMISSIVE_BOOST;
+      for (var e = 0; e < emissives.length; e++) {
+        emissives[e].material.emissiveIntensity = emissives[e].base * boost;
+      }
+    }
+  };
 }
 
 function Player(camera, domElement, rockColliders) {
@@ -3697,6 +3824,9 @@ try {
     var world = createWorld(engine.scene, engine.renderer);
     // Le dôme de ciel suit la caméra : le joueur ne peut jamais s'en approcher.
     engine.add({ update: function () { world.skyDome.position.copy(engine.camera.position); } });
+    // Cycle jour/nuit : en tête de boucle pour que l'ombre portée et le
+    // reflet d'objectif lisent la direction du soleil déjà mise à jour.
+    engine.add(createDayNightCycle(engine, world));
     engine.add(createLavaAnimator(world.lavaRivers));
     engine.add(world.fumaroles);
     // La colonie anime ses fanions : l'objet expose sa propre boucle d'update.
