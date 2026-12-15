@@ -23,6 +23,15 @@
   #equip-center .title { margin-top: 44px; font-size: 13px; letter-spacing: 2px; text-transform: uppercase; opacity: .8; }
   #equip-center .item { margin-top: 8px; font-size: 15px; font-weight: 600; min-height: 20px; }
   #equip-center .hint { margin-top: 8px; font-size: 11px; opacity: .5; }
+  #minimap { position: fixed; top: 14px; left: 14px; width: 172px; height: 172px; pointer-events: none; }
+  #minimap-ring { position: absolute; top: 0; left: 0; width: 172px; height: 172px; border-radius: 50%; border: 1px solid rgba(255,255,255,.14); }
+  #minimap-ring span { position: absolute; width: 16px; height: 16px; line-height: 16px; text-align: center; font: 600 11px 'Segoe UI', system-ui, sans-serif; color: #e8d5c4; }
+  #minimap-ring .n { top: 0; left: 78px; color: #ffb37a; }
+  #minimap-ring .e { right: 0; top: 78px; }
+  #minimap-ring .s { bottom: 0; left: 78px; }
+  #minimap-ring .w { left: 0; top: 78px; }
+  #minimap-disc { position: absolute; top: 14px; left: 14px; width: 144px; height: 144px; border-radius: 50%; background: rgba(15,13,11,.72); border: 1px solid rgba(255,255,255,.18); overflow: hidden; }
+  #minimap-canvas { position: absolute; top: 0; left: 0; width: 144px; height: 144px; }
 </style>
 </head>
 <body>
@@ -33,6 +42,10 @@
 </div>
 <div id="stamina-bar"><div id="stamina-fill"></div></div>
 <div id="equip-wheel"></div>
+<div id="minimap">
+  <div id="minimap-ring"><span class="n">N</span><span class="e">E</span><span class="s">S</span><span class="w">O</span></div>
+  <div id="minimap-disc"><canvas id="minimap-canvas" width="288" height="288"></canvas></div>
+</div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
 var EYE_HEIGHT = 1.7;
@@ -3569,6 +3582,69 @@ try {
     engine.add(world.trenchColony);
     var player = new Player(engine.camera, engine.renderer.domElement, world.rockColliders);
     engine.add(player);
+    // Minimap : disque centré sur le joueur figurant la rue du chenal et les
+    // bâtiments, tourné selon la caméra (la direction visée reste en haut),
+    // entouré d'un anneau boussole dont le N glisse à l'opposé de la vue.
+    var minimapCanvas = document.getElementById('minimap-canvas');
+    var minimapCtx = minimapCanvas.getContext('2d');
+    var minimapRing = document.getElementById('minimap-ring');
+    var minimapLetters = minimapRing.querySelectorAll('span');
+    var MINIMAP_VIEW = 140; // rayon du disque, en mètres du monde
+    var minimapForward = new THREE.Vector3();
+    var minimapFrame = 0;
+    engine.add({
+      update: function () {
+        // Une frame sur deux suffit : la carte ne nécessite pas 60 Hz.
+        if (++minimapFrame % 2) return;
+        var size = 288, half = size / 2, scale = half / MINIMAP_VIEW;
+        engine.camera.getWorldDirection(minimapForward);
+        // Cap de la caméra : 0 = nord (-z), positif vers l'est.
+        var yaw = Math.atan2(minimapForward.x, -minimapForward.z);
+        var deg = yaw * 180 / Math.PI;
+        // L'anneau tourne à l'inverse de la vue et les lettres se
+        // contre-tournent pour rester verticales.
+        minimapRing.style.transform = 'rotate(' + (-deg) + 'deg)';
+        for (var l = 0; l < minimapLetters.length; l++) minimapLetters[l].style.transform = 'rotate(' + deg + 'deg)';
+        var ctx = minimapCtx;
+        ctx.setTransform(1, 0, 0, 1, 0, 0);
+        ctx.clearRect(0, 0, size, size);
+        ctx.translate(half, half);
+        ctx.rotate(-yaw);
+        var px = player.position.x, pz = player.position.z;
+        // Rue du chenal : polyligne des points du lit, à l'échelle du disque.
+        ctx.strokeStyle = 'rgba(214,205,190,0.5)';
+        ctx.lineWidth = Math.max(3, 18 * scale);
+        ctx.lineCap = 'round';
+        ctx.lineJoin = 'round';
+        ctx.beginPath();
+        for (var s = 0; s < TRENCH_POINTS.length; s++) {
+          var mx = (TRENCH_POINTS[s][0] - px) * scale, mz = (TRENCH_POINTS[s][1] - pz) * scale;
+          if (s === 0) ctx.moveTo(mx, mz); else ctx.lineTo(mx, mz);
+        }
+        ctx.stroke();
+        // Bâtiments du village : pastilles aux emplacements des colliders.
+        ctx.fillStyle = 'rgba(196,178,152,0.65)';
+        var bldgs = world.trenchColony.colliders;
+        for (var b = 0; b < bldgs.length; b++) {
+          var bx = (bldgs[b].x - px) * scale, bz = (bldgs[b].z - pz) * scale;
+          if (bx * bx + bz * bz > (half + 20) * (half + 20)) continue;
+          ctx.beginPath();
+          ctx.arc(bx, bz, Math.max(2.5, bldgs[b].r * scale), 0, Math.PI * 2);
+          ctx.fill();
+        }
+        // Flèche du joueur au centre : repasse en repère écran pour pointer
+        // toujours vers le haut de la carte, direction de la caméra.
+        ctx.rotate(yaw);
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.moveTo(0, -7);
+        ctx.lineTo(5, 6);
+        ctx.lineTo(0, 3);
+        ctx.lineTo(-5, 6);
+        ctx.closePath();
+        ctx.fill();
+      }
+    });
     // Effets d'atmosphère : mirage de chaleur sur l'horizon (suit la caméra),
     // reflet d'objectif vers le soleil et nuages de poussière errants.
     var heatHaze = createHeatHaze();
