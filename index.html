@@ -938,18 +938,22 @@ function createLensFlare(camera, sunDirection) {
     group.add(sprite);
     pieces.push({ sprite: sprite, k: k, baseOpacity: opacity });
   }
-  addPiece('disc', 1, 13, 0.28);
-  addPiece('ring', 0.45, 7, 0.14);
-  addPiece('disc', 0.1, 4, 0.12);
-  addPiece('ring', -0.5, 10, 0.12);
-  addPiece('disc', -1.15, 5, 0.1);
+  addPiece('disc', 1, 6, 0.28);
+  addPiece('ring', 0.45, 3.5, 0.14);
+  addPiece('disc', 0.1, 2, 0.12);
+  addPiece('ring', -0.5, 5, 0.12);
+  addPiece('disc', -1.15, 2.5, 0.1);
   var projected = new THREE.Vector3();
   var world = new THREE.Vector3();
   return {
     group: group,
     // Projette le soleil à l'écran, estime le fondu aux bords et replace
-    // chaque pièce sur l'axe à distance fixe devant la caméra.
+    // chaque pièce sur l'axe à distance fixe devant la caméra. La matrice
+    // monde de la caméra est rafraîchie d'abord : sans elle, unproject lit
+    // la matrice du rendu précédent et le reflet flotte d'une frame en
+    // marchant.
     update: function () {
+      camera.updateMatrixWorld();
       projected.copy(sunDirection).multiplyScalar(300).add(camera.position);
       projected.project(camera);
       var behind = projected.z > 1;
