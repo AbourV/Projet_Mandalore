@@ -1862,6 +1862,10 @@ function createTrenchColony() {
   var clothTime = 0;
   // Panaches de fumée des braseros de la rue, plus courts que les fumerolles.
   var brazierPlumes = [];
+  // Pales des extracteurs d'air en façade (rotation continue) et voyants des
+  // générateurs (pulsation d'emissive), animés dans update.
+  var fanPieces = [];
+  var blinkers = [];
   // Aléa partagé du garnissage : détermine auvents, lampes de façade, coupoles
   // de toit et antennes de chaque habitation, de façon déterministe.
   var rng = makeRng(SEED * 19 + 5);
@@ -1887,6 +1891,8 @@ function createTrenchColony() {
   var goodsMaterial = new THREE.MeshStandardMaterial({ color: 0xa8622f, roughness: 0.85, metalness: 0 });
   // Braises des braseros : cœur émissif chaud visible dès la pénombre.
   var emberMaterial = new THREE.MeshStandardMaterial({ color: 0x30140a, emissive: 0xff5a20, emissiveIntensity: 1.8, roughness: 0.8 });
+  // Rouille des conteneurs, citernes et tuyaux rafistolés.
+  var rustMaterial = new THREE.MeshStandardMaterial({ color: 0x7a4a30, roughness: 0.92, metalness: 0.15 });
   // Texture de fumée partagée par les fumerolles et les braseros : créée
   // avant le garnissage, qui pose des panaches dès la construction.
   var smokeTexture = createSmokeTexture();
@@ -2184,6 +2190,66 @@ function createTrenchColony() {
         bakeInto(ladder, bar);
       }
     }
+    // Conduit rafistolé le long de la façade : tube horizontal, descente
+    // verticale et colliers de rouille, vie industrielle de la rue.
+    if (rng() < 0.3) {
+      var pipeY = sill + 0.6 + rng() * (h - 1.8);
+      var pipeLen = d * 0.55;
+      var pipeRun = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, pipeLen, 6), metalMaterial);
+      pipeRun.rotation.x = Math.PI / 2;
+      pipeRun.position.set(w * 0.32, pipeY, -d / 2 - 0.14);
+      bakeInto(house, pipeRun);
+      var pipeDrop = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, pipeY, 6), metalMaterial);
+      pipeDrop.position.set(w * 0.32, pipeY / 2, -d / 2 - 0.14 - pipeLen / 2);
+      bakeInto(house, pipeDrop);
+      // Colliers de fixation plus larges que le tube, aux deux extrémités.
+      for (var collar = 0; collar < 2; collar++) {
+        var ring = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.07, 8), rustMaterial);
+        ring.position.set(w * 0.32, collar ? pipeY - 0.15 : 0.2, -d / 2 - 0.14 - (collar ? 0 : pipeLen / 2));
+        bakeInto(house, ring);
+      }
+    }
+    // Panneau solaire poussiéreux posé sur le toit, incliné et éraflé.
+    if (rng() < 0.3) {
+      var roofPanel = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.08, 1.1), solarMaterial);
+      roofPanel.position.set((rng() - 0.5) * w * 0.35, h + 0.6, d * 0.15);
+      roofPanel.rotation.x = -0.5;
+      roofPanel.rotation.z = (rng() - 0.5) * 0.3;
+      bakeInto(house, roofPanel);
+      for (var lp2 = 0; lp2 < 2; lp2++) {
+        var panelLeg = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.35, 0.08), metalMaterial);
+        panelLeg.position.set(roofPanel.position.x + (lp2 ? 0.6 : -0.6), h + 0.32, d * 0.15 + 0.25);
+        bakeInto(house, panelLeg);
+      }
+    }
+    // Extracteur d'air monté en façade : carcasse fixe cuite et pale
+    // tournante animée dans update (seule pièce vivante de la maison).
+    if (rng() < 0.22) {
+      var fan = new THREE.Group();
+      var fcos = Math.cos(house.rotation.y), fsin = Math.sin(house.rotation.y);
+      var flx = -w * 0.28, fly = sill + 2.3, flz = -d / 2 - 0.16;
+      fan.position.set(x + flx * fcos + flz * fsin, ground - sill + fly, z - flx * fsin + flz * fcos);
+      fan.rotation.y = house.rotation.y;
+      var housing = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 0.22, 12), metalMaterial);
+      housing.rotation.x = Math.PI / 2;
+      fan.add(housing);
+      var hub = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.09, 0.28, 8), rustMaterial);
+      hub.rotation.x = Math.PI / 2;
+      fan.add(hub);
+      var blades = new THREE.Group();
+      for (var fb = 0; fb < 3; fb++) {
+        var wingHolder = new THREE.Group();
+        wingHolder.rotation.z = fb * Math.PI * 2 / 3;
+        var wing = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.72, 0.05), metalMaterial);
+        wing.position.y = 0.42;
+        wingHolder.add(wing);
+        blades.add(wingHolder);
+      }
+      blades.position.z = 0.02;
+      fan.add(blades);
+      group.add(fan);
+      fanPieces.push({ spinner: blades, speed: 5 + rng() * 4 });
+    }
     colliders.push({ x: x, z: z, r: Math.max(w, d) * 0.6 });
   }
 
@@ -2451,6 +2517,373 @@ function createTrenchColony() {
     colliders.push({ x: x, z: z, r: 0.4 });
   }
 
+  // Conteneur de stockage : cube rouillé nervuré, porte marquée sur la face
+  // avant, posé en bord de plaine avec les encombrants de la colonie.
+  function addContainer(x, z, rot) {
+    var y = terrainHeight(x, z);
+    var box = new THREE.Mesh(new THREE.BoxGeometry(2.4, 2.4, 5.2), rustMaterial);
+    box.position.set(x, y + 1.2, z);
+    box.rotation.y = rot;
+    bakeInto(group, box);
+    for (var rib = 0; rib < 2; rib++) {
+      var stiffener = new THREE.Mesh(new THREE.BoxGeometry(0.12, 2.5, 5.3), metalMaterial);
+      stiffener.position.set(
+        x + Math.cos(rot) * (rib ? 1.26 : -1.26),
+        y + 1.2,
+        z - Math.sin(rot) * (rib ? 1.26 : -1.26)
+      );
+      stiffener.rotation.y = rot;
+      bakeInto(group, stiffener);
+    }
+    colliders.push({ x: x, z: z, r: 2.9 });
+  }
+
+  // Bonbonnes de gaz : groupe de trois bouteilles debout et une couchée,
+  // entassées près des stands de nourriture.
+  function addCanisters(x, z) {
+    var y = terrainHeight(x, z);
+    var colors = [rustMaterial, whiteMaterial, redClothMaterial];
+    for (var c = 0; c < 3; c++) {
+      var tank = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.7, 8), colors[c]);
+      tank.position.set(x + (c - 1) * 0.38, y + 0.35, z + (c % 2) * 0.2);
+      bakeInto(group, tank);
+      // Robinetterie : collerette au sommet de chaque bouteille.
+      var valve = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.09, 0.14, 6), metalMaterial);
+      valve.position.set(tank.position.x, y + 0.77, tank.position.z);
+      bakeInto(group, valve);
+    }
+    var lying = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 0.7, 8), rustMaterial);
+    lying.rotation.z = Math.PI / 2;
+    lying.position.set(x + 0.2, y + 0.16, z - 0.45);
+    bakeInto(group, lying);
+    colliders.push({ x: x, z: z, r: 0.55 });
+  }
+
+  // Pièces de droïde abandonnées : tête sphérique à visière, bras en segments
+  // et carcasse ouverte, éparpillées comme un atelier de récupération.
+  function addDroidParts(x, z) {
+    var y = terrainHeight(x, z);
+    var head = new THREE.Mesh(new THREE.SphereGeometry(0.18, 10, 8), whiteMaterial);
+    head.position.set(x, y + 0.18, z);
+    head.rotation.set(0.4, rng() * 3, 0.3);
+    bakeInto(group, head);
+    var visor = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.07, 0.05), windowMaterial);
+    visor.position.set(x, y + 0.2, z - 0.16);
+    bakeInto(group, visor);
+    // Bras en deux segments articulés, affaissé sur le sol.
+    var upper = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.4, 6), metalMaterial);
+    upper.rotation.z = Math.PI / 2 - 0.2;
+    upper.position.set(x + 0.5, y + 0.08, z + 0.2);
+    bakeInto(group, upper);
+    var fore = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.06, 0.35, 6), metalMaterial);
+    fore.rotation.z = Math.PI / 2 + 0.4;
+    fore.position.set(x + 0.85, y + 0.06, z + 0.3);
+    bakeInto(group, fore);
+    // Petit stock de plaques et caches arrachés.
+    for (var part = 0; part < 3; part++) {
+      var plate = new THREE.Mesh(new THREE.BoxGeometry(0.2 + rng() * 0.2, 0.04, 0.15 + rng() * 0.15), metalMaterial);
+      plate.position.set(x - 0.4 + rng() * 0.5, y + 0.04, z + 0.4 + rng() * 0.4);
+      plate.rotation.y = rng() * 3;
+      bakeInto(group, plate);
+    }
+  }
+
+  // Stand de nourriture : charrette de bois à roues, marmite et comptoir,
+  // auvent court tendu au-dessus, la cuisine de rue de la colonie.
+  function addFoodStand(t, side, dist) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var tangent = { x: -n.z, z: n.x };
+    var x = p.x + n.x * side * dist, z = p.z + n.z * side * dist;
+    var y = terrainHeight(x, z);
+    var stand = new THREE.Group();
+    stand.position.set(x, y, z);
+    stand.rotation.y = Math.atan2(-tangent.z, tangent.x);
+    var counter = new THREE.Mesh(new THREE.BoxGeometry(1.6, 0.9, 0.8), woodMaterial);
+    counter.position.y = 0.55;
+    bakeInto(stand, counter);
+    // Roues de la charrette, des deux côtés du caisson.
+    for (var wh = 0; wh < 2; wh++) {
+      var wheel = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.08, 10), woodMaterial);
+      wheel.rotation.x = Math.PI / 2;
+      wheel.position.set(wh ? 0.85 : -0.85, 0.32, 0);
+      bakeInto(stand, wheel);
+    }
+    // Marmite et godets sur le comptoir.
+    var pot = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.24, 10), rustMaterial);
+    pot.position.set(-0.35, 1.12, 0);
+    bakeInto(stand, pot);
+    for (var bowl = 0; bowl < 2; bowl++) {
+      var cup = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.08, 0.1, 8), whiteMaterial);
+      cup.position.set(0.3 + bowl * 0.25, 1.05, 0.1);
+      bakeInto(stand, cup);
+    }
+    // Auvent court sur deux poteaux inclinés vers l'arrière.
+    for (var sp = 0; sp < 2; sp++) {
+      var stake = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.05, 2.0, 6), woodMaterial);
+      stake.position.set(sp ? 0.7 : -0.7, 1.3, 0.15);
+      bakeInto(stand, stake);
+    }
+    var awning = new THREE.Mesh(new THREE.PlaneGeometry(1.8, 1.1), redClothMaterial);
+    awning.rotation.x = -Math.PI / 2 + 0.25;
+    awning.position.set(0, 2.25, 0.1);
+    bakeInto(stand, awning);
+    colliders.push({ x: x, z: z, r: 1.1 });
+  }
+
+  // Siège bricolé : planche montée sur deux caisses, banc de fortune du marché.
+  function addImprovisedSeat(x, z, rot) {
+    var y = terrainHeight(x, z);
+    for (var leg = 0; leg < 2; leg++) {
+      var off = leg ? 0.8 : -0.8;
+      var block = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.45, 0.45), woodMaterial);
+      block.position.set(x + Math.cos(rot) * off, y + 0.225, z - Math.sin(rot) * off);
+      block.rotation.y = rot;
+      bakeInto(group, block);
+    }
+    var plank = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.08, 0.5), woodMaterial);
+    plank.position.set(x, y + 0.49, z);
+    plank.rotation.y = rot;
+    bakeInto(group, plank);
+    colliders.push({ x: x, z: z, r: 0.9 });
+  }
+
+  // Grille de conduit chaud : plaque striée encastrée dans le pavé, vapeur
+  // continue qui s'échappe par les lamelles (panache du système des braseros).
+  function addVentGrate(x, z) {
+    var y = meshHeightAt(x, z) + 0.09;
+    var frame = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.07, 1.0), metalMaterial);
+    frame.position.set(x, y, z);
+    bakeInto(group, frame);
+    // Lamelles sombres : les bouches du conduit, décalées d'une rangée.
+    for (var slat = 0; slat < 3; slat++) {
+      var slot = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.05, 0.14), rustMaterial);
+      slot.position.set(x, y + 0.02, z - 0.28 + slat * 0.28);
+      bakeInto(group, slot);
+    }
+    // Vapeur courte et continue, recyclée comme les panaches de braseros.
+    var puffs = [];
+    for (var pp = 0; pp < SMOKE_PUFFS_PER_PLUME; pp++) {
+      var puffMaterial = new THREE.SpriteMaterial({ map: smokeTexture, transparent: true, depthWrite: false, opacity: 0 });
+      var puffSprite = new THREE.Sprite(puffMaterial);
+      group.add(puffSprite);
+      puffs.push({ sprite: puffSprite, phase: pp / SMOKE_PUFFS_PER_PLUME });
+    }
+    brazierPlumes.push({ x: x, z: z, baseY: y + 0.15, drift: (rng() - 0.5) * 0.8, puffs: puffs });
+  }
+
+  // Générateur de secours : groupe électrogène sur patins, pot d'échappement
+  // et voyant de marche qui pulse, adossé aux fronts bâtis.
+  function addGenerator(x, z, rot) {
+    var y = terrainHeight(x, z);
+    var gen = new THREE.Group();
+    gen.position.set(x, y, z);
+    gen.rotation.y = rot;
+    var body = new THREE.Mesh(new THREE.BoxGeometry(1.6, 1.1, 1.0), metalMaterial);
+    body.position.y = 0.75;
+    bakeInto(gen, body);
+    for (var skid = 0; skid < 2; skid++) {
+      var runner = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.16, 0.18), rustMaterial);
+      runner.position.set(0, 0.08, skid ? 0.35 : -0.35);
+      bakeInto(gen, runner);
+    }
+    var stack = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.11, 0.7, 7), rustMaterial);
+    stack.position.set(0.55, 1.55, -0.2);
+    bakeInto(gen, stack);
+    // Voyant de marche : matériau propre au générateur, pulsé dans update.
+    var blinkMat = windowMaterial.clone();
+    var pilot = new THREE.Mesh(new THREE.SphereGeometry(0.07, 8, 6), blinkMat);
+    pilot.position.set(-0.6, 1.35, -0.52);
+    bakeInto(gen, pilot);
+    blinkers.push({ mat: blinkMat, phase: rng() * 6 });
+    colliders.push({ x: x, z: z, r: 1.2 });
+  }
+
+  // Poste de garde : guérite sur pilotis au-dessus du lit, fente de guet
+  // émissive et toit débordant, en sentinelle des portes de la ville.
+  function addGuardPost(t, side, dist) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var tangent = { x: -n.z, z: n.x };
+    var x = p.x + n.x * side * dist, z = p.z + n.z * side * dist;
+    var y = terrainHeight(x, z);
+    var post = new THREE.Group();
+    post.position.set(x, y, z);
+    post.rotation.y = Math.atan2(-tangent.z, tangent.x);
+    for (var gp = 0; gp < 4; gp++) {
+      var stilts = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 2.6, 6), woodMaterial);
+      stilts.position.set(gp % 2 ? 0.9 : -0.9, 1.3, gp < 2 ? 0.9 : -0.9);
+      bakeInto(post, stilts);
+    }
+    var cabin = new THREE.Mesh(new THREE.BoxGeometry(2.3, 1.9, 2.3), sandMaterial);
+    cabin.position.y = 3.55;
+    bakeInto(post, cabin);
+    // Fente de guet face à la rue, émissive comme les hublots des refs.
+    var slit = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.35, 0.12), windowMaterial);
+    slit.position.set(0, 3.9, -1.16);
+    bakeInto(post, slit);
+    var roof = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.25, 2.9), stoneMaterial);
+    roof.position.y = 4.62;
+    bakeInto(post, roof);
+    // Escalier de bois : trois marches montant vers la trappe du plancher.
+    for (var step = 0; step < 3; step++) {
+      var stair = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.12, 0.35), woodMaterial);
+      stair.position.set(0, 0.5 + step * 0.75, 1.9 - step * 0.3);
+      bakeInto(post, stair);
+    }
+    colliders.push({ x: x, z: z, r: 1.7 });
+  }
+
+  // Quai pour speeders : plateforme basse avec marquage blanc, bornes et
+  // rampe d'accès côté rue, un speeder y est posé.
+  function addSpeederDock(t, side, dist) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var tangent = { x: -n.z, z: n.x };
+    var x = p.x + n.x * side * dist, z = p.z + n.z * side * dist;
+    var y = terrainHeight(x, z);
+    var dock = new THREE.Group();
+    dock.position.set(x, y, z);
+    dock.rotation.y = Math.atan2(-tangent.z, tangent.x);
+    var slab = new THREE.Mesh(new THREE.BoxGeometry(4.6, 0.5, 2.8), stoneMaterial);
+    slab.position.y = 0.25;
+    bakeInto(dock, slab);
+    // Marquage : trois bandes blanches usées sur le plateau.
+    for (var stripe = 0; stripe < 3; stripe++) {
+      var marking = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.02, 2.4), whiteMaterial);
+      marking.position.set(-1.4 + stripe * 1.4, 0.51, 0);
+      bakeInto(dock, marking);
+    }
+    for (var bolt = 0; bolt < 2; bolt++) {
+      var bollard = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 0.6, 7), metalMaterial);
+      bollard.position.set(bolt ? 2.0 : -2.0, 0.8, bolt ? 1.1 : -1.1);
+      bakeInto(dock, bollard);
+    }
+    // Rampe d'accès descendante vers le pavé.
+    var ramp = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.12, 1.4), stoneMaterial);
+    ramp.position.set(0, 0.19, 2.0);
+    ramp.rotation.x = 0.22;
+    bakeInto(dock, ramp);
+    // Speeder posé sur le plateau (surélévation passée à addParkedSpeeder).
+    var rot = Math.atan2(-tangent.z, tangent.x) + 0.4;
+    addParkedSpeeder(x - Math.sin(rot) * 0.4, z - Math.cos(rot) * 0.4, rot, 0.5);
+    colliders.push({ x: x, z: z, r: 2.6 });
+  }
+
+  // Tour de surveillance : quatre jambes écartées, plateforme garde-corps à
+  // sept mètres et toit pointu, l'œil de la colonie sur la plaine.
+  function addWatchTower(t, side, dist) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var tangent = { x: -n.z, z: n.x };
+    var x = p.x + n.x * side * dist, z = p.z + n.z * side * dist;
+    var y = terrainHeight(x, z);
+    var tower = new THREE.Group();
+    tower.position.set(x, y, z);
+    tower.rotation.y = Math.atan2(-tangent.z, tangent.x);
+    for (var leg = 0; leg < 4; leg++) {
+      var legX = leg % 2 ? 1.1 : -1.1, legZ = leg < 2 ? 1.1 : -1.1;
+      // Jambe inclinée vers le centre : le sommet se resserre sous le plancher.
+      var legMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.14, 7.6, 6), woodMaterial);
+      legMesh.position.set(legX * 0.75, 3.8, legZ * 0.75);
+      legMesh.rotation.set(legZ * 0.05, 0, -legX * 0.05);
+      bakeInto(tower, legMesh);
+    }
+    var platform = new THREE.Mesh(new THREE.BoxGeometry(2.9, 0.25, 2.9), woodMaterial);
+    platform.position.y = 7.5;
+    bakeInto(tower, platform);
+    // Garde-corps périphérique : lisse continue sur les quatre côtés.
+    for (var railSide = 0; railSide < 4; railSide++) {
+      var rail = new THREE.Mesh(
+        new THREE.BoxGeometry(railSide < 2 ? 0.09 : 2.9, 0.08, railSide < 2 ? 2.9 : 0.09),
+        woodMaterial
+      );
+      rail.position.set(railSide === 0 ? 1.4 : railSide === 1 ? -1.4 : 0, 8.1, railSide === 2 ? 1.4 : railSide === 3 ? -1.4 : 0);
+      bakeInto(tower, rail);
+    }
+    var hut = new THREE.Mesh(new THREE.BoxGeometry(1.8, 1.5, 1.8), sandMaterial);
+    hut.position.y = 8.4;
+    bakeInto(tower, hut);
+    var cap = new THREE.Mesh(new THREE.ConeGeometry(1.5, 0.9, 4), stoneMaterial);
+    cap.position.y = 9.6;
+    cap.rotation.y = Math.PI / 4;
+    bakeInto(tower, cap);
+    // Échelle d'accès contre une jambe.
+    var climb = new THREE.Mesh(new THREE.BoxGeometry(0.4, 7.4, 0.08), woodMaterial);
+    climb.position.set(0, 3.7, 1.25);
+    bakeInto(tower, climb);
+    colliders.push({ x: x, z: z, r: 2.2 });
+  }
+
+  // Citerne d'eau : réservoir rouillé sur pattes, cap conique, descente avec
+  // vanne, réserve du quartier posée en bord de plaine.
+  function addWaterTank(x, z) {
+    var y = terrainHeight(x, z);
+    for (var leg = 0; leg < 4; leg++) {
+      var legX = leg % 2 ? 1.2 : -1.2, legZ = leg < 2 ? 1.2 : -1.2;
+      var legMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.13, 2.4, 6), metalMaterial);
+      legMesh.position.set(x + legX, y + 1.2, z + legZ);
+      bakeInto(group, legMesh);
+    }
+    var tank = new THREE.Mesh(new THREE.CylinderGeometry(1.7, 1.7, 2.6, 14), rustMaterial);
+    tank.position.set(x, y + 3.7, z);
+    bakeInto(group, tank);
+    var cap = new THREE.Mesh(new THREE.ConeGeometry(1.75, 0.7, 14), rustMaterial);
+    cap.position.set(x, y + 5.35, z);
+    bakeInto(group, cap);
+    // Descente vers le sol et vanne à volant en pied de citerne.
+    var pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.08, 2.5, 6), metalMaterial);
+    pipe.position.set(x, y + 1.25, z + 1.7);
+    bakeInto(group, pipe);
+    var wheel = new THREE.Mesh(new THREE.TorusGeometry(0.16, 0.035, 6, 12), rustMaterial);
+    wheel.position.set(x, y + 0.5, z + 1.78);
+    bakeInto(group, wheel);
+    colliders.push({ x: x, z: z, r: 2.3 });
+  }
+
+  // Marché couvert : grande toile rouge sur six poteaux, lampes suspendues
+  // et étalage dessous, le hall marchand au cœur de la rue.
+  function addCoveredMarket(t, side, dist) {
+    var p = trenchPoint(t), n = trenchNormal(t);
+    var tangent = { x: -n.z, z: n.x };
+    var cx = p.x + n.x * side * dist, cz = p.z + n.z * side * dist;
+    var y = terrainHeight(cx, cz);
+    var hall = new THREE.Group();
+    hall.position.set(cx, y, cz);
+    hall.rotation.y = Math.atan2(-tangent.z, tangent.x);
+    // Six poteaux en deux rangées de trois, porteurs de la toile.
+    for (var row = 0; row < 2; row++) {
+      for (var col = 0; col < 3; col++) {
+        var pole = new THREE.Mesh(new THREE.CylinderGeometry(0.09, 0.12, 3.4, 6), woodMaterial);
+        pole.position.set(-2.6 + col * 2.6, 1.7, row ? 1.9 : -1.9);
+        bakeInto(hall, pole);
+        colliders.push({
+          x: cx + Math.cos(hall.rotation.y) * pole.position.x + Math.sin(hall.rotation.y) * pole.position.z,
+          z: cz - Math.sin(hall.rotation.y) * pole.position.x + Math.cos(hall.rotation.y) * pole.position.z,
+          r: 0.4
+        });
+      }
+    }
+    // Toile maîtresse en légère pente, débordante sur la rue.
+    var canopy = new THREE.Mesh(new THREE.PlaneGeometry(9.6, 5.4), redClothMaterial);
+    canopy.rotation.x = -Math.PI / 2 + 0.12;
+    canopy.position.y = 3.5;
+    bakeInto(hall, canopy);
+    // Lampes suspendues sous la toile, allumées en continu.
+    for (var lamp = 0; lamp < 3; lamp++) {
+      var bulb = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.26, 0.2), windowMaterial);
+      bulb.position.set(-2.4 + lamp * 2.4, 3.1, 0);
+      bakeInto(hall, bulb);
+    }
+    // Étalage permanent : table, caisses et barils sous le hall.
+    var table = new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.1, 1.0), woodMaterial);
+    table.position.set(-1.2, 0.95, 0);
+    bakeInto(hall, table);
+    for (var crate = 0; crate < 3; crate++) {
+      var box = new THREE.Mesh(new THREE.BoxGeometry(0.7, 0.56, 0.7), woodMaterial);
+      box.position.set(1.6, 0.28, -1.2 + crate * 1.2);
+      box.rotation.y = rng() * 0.6;
+      bakeInto(hall, box);
+    }
+    colliders.push({ x: cx, z: cz, r: 3.4 });
+  }
+
   // Caisse de marchandises du marché : cube de bois cerclé, empilable via
   // stackY ; seules les caisses posées au sol bloquent le joueur.
   function addCrate(x, z, size, rot, stackY) {
@@ -2525,7 +2958,7 @@ function createTrenchColony() {
 
   // Speeder garé près de l'entrée : fuseau blanc, nez effilé entre deux bras
   // directeurs, selle, guidon, turbines arrière et patins au sol.
-  function addParkedSpeeder(x, z, rot) {
+  function addParkedSpeeder(x, z, rot, lift) {
     var speeder = new THREE.Group();
     var hull = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.42, 2.1), whiteMaterial);
     hull.position.y = 1.02;
@@ -2557,7 +2990,7 @@ function createTrenchColony() {
       skid.position.set(sk ? 0.32 : -0.32, 0.03, 0.1);
       speeder.add(skid);
     }
-    speeder.position.set(x, terrainHeight(x, z), z);
+    speeder.position.set(x, terrainHeight(x, z) + (lift || 0), z);
     speeder.rotation.y = rot;
     group.add(speeder);
     colliders.push({ x: x, z: z, r: 1.1 });
@@ -2626,22 +3059,33 @@ function createTrenchColony() {
   var sp2 = trenchPoint(0.86), sp2N = trenchNormal(0.86);
   addSolarArray(sp2.x + sp2N.x * 44, sp2.z + sp2N.z * 44, -0.3);
 
-  // Encombrement du marché : étals, caisses et barils serrés contre les
-  // façades des deux fronts bâtis, sur toute la longueur de la rue.
+  // Encombrement du marché : étals, caisses, barils, stands de nourriture,
+  // bonbonnes, sièges et pièces de droïde serrés contre les façades des deux
+  // fronts bâtis, sur toute la longueur de la rue.
   for (var ct = 0.12; ct < 0.86; ct += 0.032) {
     var cp = trenchPoint(ct), cn = trenchNormal(ct);
     var cside = rng() < 0.5 ? 1 : -1;
     var cdist = 8 + rng() * 2;
     var cx = cp.x + cn.x * cside * cdist, cz = cp.z + cn.z * cside * cdist;
     var roll = rng();
-    if (roll < 0.3) {
+    if (roll < 0.24) {
       addMarketStall(ct, cside, cdist + 1.2);
-    } else if (roll < 0.6) {
+    } else if (roll < 0.42) {
       addCrate(cx, cz, 0.8 + rng() * 0.5, rng() * 3);
       if (rng() < 0.4) addCrate(cx + 0.9, cz + 0.3, 0.7 + rng() * 0.4, rng() * 3);
-    } else if (roll < 0.78) {
+    } else if (roll < 0.55) {
       addBarrel(cx, cz);
       if (rng() < 0.4) addBarrel(cx + 0.9, cz + rng() * 0.6);
+    } else if (roll < 0.65) {
+      addLaundryLine(ct, cside, cdist);
+    } else if (roll < 0.73) {
+      addFoodStand(ct, cside, cdist + 1.2);
+    } else if (roll < 0.79) {
+      addCanisters(cx, cz);
+    } else if (roll < 0.88) {
+      addImprovisedSeat(cx, cz, rng() * 3);
+    } else if (roll < 0.94) {
+      addDroidParts(cx, cz);
     } else {
       addLaundryLine(ct, cside, cdist);
     }
@@ -2673,6 +3117,48 @@ function createTrenchColony() {
   addSignpost(sg.x + sgN.x * 6, sg.z + sgN.z * 6, rng() * 3);
   var sg2 = trenchPoint(0.5), sg2N = trenchNormal(0.5);
   addSignpost(sg2.x - sg2N.x * 6.5, sg2.z - sg2N.z * 6.5, rng() * 3);
+
+  // Grilles de conduits chauds sur le pavé, alternées d'un bord à l'autre :
+  // la rue fume par endroits, comme les évents urbains des refs.
+  for (var vt = 0.15; vt < 0.85; vt += 0.09) {
+    var vp = trenchPoint(vt), vn = trenchNormal(vt);
+    var vside = Math.round(vt / 0.09) % 2 ? 1 : -1;
+    addVentGrate(vp.x + vn.x * vside * 3.2, vp.z + vn.z * vside * 3.2);
+  }
+
+  // Générateurs de secours adossés aux fronts bâtis, en bord de berge.
+  var gen1 = trenchPoint(0.22), gen1N = trenchNormal(0.22);
+  addGenerator(gen1.x + gen1N.x * 13, gen1.z + gen1N.z * 13, rng() * 3);
+  var gen2 = trenchPoint(0.55), gen2N = trenchNormal(0.55);
+  addGenerator(gen2.x - gen2N.x * 13.5, gen2.z - gen2N.z * 13.5, rng() * 3);
+  var gen3 = trenchPoint(0.8), gen3N = trenchNormal(0.8);
+  addGenerator(gen3.x + gen3N.x * 14, gen3.z + gen3N.z * 14, rng() * 3);
+
+  // Citernes d'eau en bord de plaine, à l'écart des rangées.
+  var wt1 = trenchPoint(0.3), wt1N = trenchNormal(0.3);
+  addWaterTank(wt1.x - wt1N.x * 18, wt1.z - wt1N.z * 18);
+  var wt2 = trenchPoint(0.63), wt2N = trenchNormal(0.63);
+  addWaterTank(wt2.x + wt2N.x * 19, wt2.z + wt2N.z * 19);
+
+  // Conteneurs de stockage sur les levées, entre deux maisons du second front.
+  var co1 = trenchPoint(0.36), co1N = trenchNormal(0.36);
+  addContainer(co1.x + co1N.x * 16.5, co1.z + co1N.z * 16.5, rng() * 3);
+  var co2 = trenchPoint(0.71), co2N = trenchNormal(0.71);
+  addContainer(co2.x - co2N.x * 16, co2.z - co2N.z * 16, rng() * 3);
+
+  // Tours de surveillance dominant la plaine, aux deux extrémités de la rue.
+  addWatchTower(0.32, -1, 22);
+  addWatchTower(0.76, 1, 23);
+
+  // Postes de garde en sentinelle des deux arches monumentales.
+  addGuardPost(0.08, 1, 12);
+  addGuardPost(0.84, -1, 12.5);
+
+  // Quai à speeders près de l'entrée, sur le bord opposé au speeder garé.
+  addSpeederDock(0.1, -1, 11);
+
+  // Marché couvert au cœur de la rue, sous la passerelle haute.
+  addCoveredMarket(0.44, 1, 12.5);
 
   // Câbles à fanions tendus au-dessus de la rue, en série comme les fils
   // qui se croisent au-dessus des ruelles des références.
@@ -2750,6 +3236,14 @@ function createTrenchColony() {
         puff.sprite.scale.set(scale, scale, 1);
         puff.sprite.material.opacity = 0.3 * Math.sin(t * Math.PI);
       }
+    }
+    // Pales des extracteurs d'air : rotation continue, vitesse propre.
+    for (var fi = 0; fi < fanPieces.length; fi++) {
+      fanPieces[fi].spinner.rotation.z += delta * fanPieces[fi].speed;
+    }
+    // Voyants de marche des générateurs : pulsation lente et déphasée.
+    for (var bl = 0; bl < blinkers.length; bl++) {
+      blinkers[bl].mat.emissiveIntensity = 1.2 + Math.sin(clothTime * 2.4 + blinkers[bl].phase) * 0.9;
     }
     // Panaches des braseros : montée basse et bouffées resserrées, la
     // fumée d'un foyer de rue reste près des toits.
