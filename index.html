@@ -84,6 +84,7 @@
   <div id="binoc-range">PORTÉE --- M</div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script>
 var EYE_HEIGHT = 1.7;
 var WALK_SPEED = 6;
@@ -3655,7 +3656,49 @@ function createWorld(scene, renderer) {
       }
     });
   });
-  return { skyDome: skyDome, terrain: terrain, lavaRivers: lava.rivers, rockColliders: rocks.colliders.concat(fumaroles.colliders, oldColony.colliders, trenchColony.colliders), fumaroles: fumaroles, colony: oldColony, trenchColony: trenchColony, sun: sun, sunDir: sunDir, hemi: hemi, fill: fill, sunDisk: sunDisk, stars: stars };
+  // Caisses de ravitaillement en GLB : chaque modèle est chargé une fois puis
+  // instancié aux emplacements prévus, posé au sol, avec ombres et collider.
+  // Elles sont destinées aux fouilles de la future boucle d'objets à ramasser.
+  // Le tableau de colliders du monde est constitué ici : le chargeur asynchrone
+  // y pousse les colliders des caisses après coup, joueur et speeder lisant
+  // tous deux ce même tableau vivant.
+  var worldColliders = rocks.colliders.concat(fumaroles.colliders, oldColony.colliders, trenchColony.colliders);
+  var glbLoader = new THREE.GLTFLoader();
+  var crateSpots = [
+    { file: 'assets/caisse_ravitaillement_simple.glb', x: 9.5, z: -49, rot: 0.9 },
+    { file: 'assets/caisse_ravitaillement_simple.glb', x: 4.5, z: -43, rot: 2.2 },
+    { file: 'assets/caisse_ravitaillement_simple.glb', x: 5.5, z: -60, rot: 0.4 },
+    { file: 'assets/caisse_cylindre_jaune.glb', x: -4.5, z: -78, rot: -0.6 },
+    { file: 'assets/caisse_ravitaillement_simple.glb', x: 4, z: -102, rot: 1.1 },
+    { file: 'assets/caisse_cylindre_jaune.glb', x: -5, z: -128, rot: 0.2 },
+    { file: 'assets/caisse_ravitaillement_simple.glb', x: 3.5, z: -155, rot: -0.9 },
+    { file: 'assets/caisse_cylindre_jaune.glb', x: -4, z: -185, rot: 0.7 },
+    { file: 'assets/caisse_cylindre_jaune.glb', x: -545, z: 496, rot: 0.8 },
+    { file: 'assets/caisse_ravitaillement_simple.glb', x: -553, z: 503, rot: -0.4 }
+  ];
+  function placeGlbCrate(model, spot) {
+    var crate = model.scene.clone(true);
+    crate.position.set(spot.x, terrainHeight(spot.x, spot.z), spot.z);
+    crate.rotation.y = spot.rot;
+    crate.traverse(function (node) {
+      if (node.isMesh) {
+        node.castShadow = true;
+        node.receiveShadow = true;
+      }
+    });
+    scene.add(crate);
+    worldColliders.push({ x: spot.x, z: spot.z, r: 0.55 });
+  }
+  ['assets/caisse_ravitaillement_simple.glb', 'assets/caisse_cylindre_jaune.glb'].forEach(function (file) {
+    glbLoader.load(file, function (gltf) {
+      crateSpots.forEach(function (spot) {
+        if (spot.file === file) placeGlbCrate(gltf, spot);
+      });
+    }, undefined, function () {
+      console.warn('Chargement impossible : ' + file);
+    });
+  });
+  return { skyDome: skyDome, terrain: terrain, lavaRivers: lava.rivers, rockColliders: worldColliders, fumaroles: fumaroles, colony: oldColony, trenchColony: trenchColony, sun: sun, sunDir: sunDir, hemi: hemi, fill: fill, sunDisk: sunDisk, stars: stars };
 }
 
 // Anime le cycle jour/nuit : le soleil décrit un arc dans le plan de son
