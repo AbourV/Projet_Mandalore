@@ -4059,19 +4059,19 @@ try {
     // derrière le speeder, d'où un avançage saccadé.
     engine.updatables.unshift(createSpeederRide(engine, player));
     // Lampe frontale : projecteur chaud attaché à la caméra, activé avec L.
-    // Faisceau resserré à pénombre douce (halo flou aux bords, comme une
-    // vraie torche), portée moyenne et décroissance marquée : il éclaire ce
-    // que l'on regarde, à pied comme à bord du speeder, sans aplatir la nuit.
+    // Faisceau étroit à pénombre douce et longue portée, avec un axe légèrement
+    // relevé par rapport au regard : la tache lumineuse se pose loin devant
+    // au lieu de s'écraser au sol à quelques mètres.
     engine.scene.add(engine.camera);
-    var headlamp = new THREE.SpotLight(0xffe2b0, 0, 55, 0.5, 0.55, 1.4);
+    var headlamp = new THREE.SpotLight(0xffe2b0, 0, 90, 0.36, 0.5, 1.2);
     engine.camera.add(headlamp);
-    headlamp.target.position.set(0, 0, -1);
+    headlamp.target.position.set(0, 0.22, -1);
     engine.camera.add(headlamp.target);
     var headlampOn = false;
     window.addEventListener('keydown', function (e) {
       if (e.code !== 'KeyL') return;
       headlampOn = !headlampOn;
-      headlamp.intensity = headlampOn ? 2.4 : 0;
+      headlamp.intensity = headlampOn ? 2.6 : 0;
       showInfo(headlampOn ? 'Lampe frontale allumée.' : 'Lampe frontale éteinte.');
     });
     // Minimap : disque centré sur le joueur figurant la rue du chenal et les
