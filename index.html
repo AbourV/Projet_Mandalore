@@ -3850,9 +3850,10 @@ function createSpeederRide(engine, player) {
       g.position.z += -Math.cos(heading) * speed * delta;
       g.position.x = Math.max(-GROUND_LIMIT, Math.min(GROUND_LIMIT, g.position.x));
       g.position.z = Math.max(-GROUND_LIMIT, Math.min(GROUND_LIMIT, g.position.z));
-      // Sustentation : le speeder épouse le sol avec un léger flottement.
+      // Sustentation : le speeder épouse le sol fermement — un rattrapage
+      // trop mou ferait plonger puis remonter la caméra à haute vitesse.
       var groundY = terrainHeight(g.position.x, g.position.z) + SPEEDER_HOVER;
-      g.position.y += (groundY - g.position.y) * Math.min(1, delta * 6);
+      g.position.y += (groundY - g.position.y) * Math.min(1, delta * 12);
       // Sillage : émission cadencée selon la vitesse, derrière les tuyères et
       // au ras du sol, dérivant vers l'arrière et sur les côtés.
       var speedRatio = Math.min(1, Math.abs(speed) / SPEEDER_MAX_SPEED);
@@ -4034,9 +4035,11 @@ try {
     engine.add(world.trenchColony);
     var player = new Player(engine.camera, engine.renderer.domElement, world.rockColliders);
     engine.add(player);
-    // Conduite des speeders : enregistré après le joueur pour que la position
-    // du pilote soit à jour avant le rendu de la frame.
-    engine.add(createSpeederRide(engine, player));
+    // Conduite des speeders : inséré en tête de boucle pour que la position
+    // du pilote soit déplacée d'abord, puis recopiée dans la caméra par le
+    // joueur dans la même frame — l'inverse laissait la caméra une frame
+    // derrière le speeder, d'où un avançage saccadé.
+    engine.updatables.unshift(createSpeederRide(engine, player));
     // Minimap : disque centré sur le joueur figurant la rue du chenal et les
     // bâtiments, tourné selon la caméra (la direction visée reste en haut),
     // entouré d'un anneau boussole dont le N glisse à l'opposé de la vue.
