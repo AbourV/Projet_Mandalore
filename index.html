@@ -191,7 +191,7 @@ var MASSIFS = [
   { x: -350, z: -520, radius: 330, height: 70, freq: 0.005, seed: 707.1 }
 ];
 
-var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — E : speeder — Échap : libérer la souris.';
+var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — E : speeder — L : lampe — Échap : libérer la souris.';
 var HINT_UNLOCKED = 'Cliquez sur la scène pour prendre le contrôle.';
 
 function showInfo(text, isError) {
@@ -4058,6 +4058,22 @@ try {
     // joueur dans la même frame — l'inverse laissait la caméra une frame
     // derrière le speeder, d'où un avançage saccadé.
     engine.updatables.unshift(createSpeederRide(engine, player));
+    // Lampe frontale : projecteur chaud attaché à la caméra, activé avec L.
+    // Faisceau resserré à pénombre douce (halo flou aux bords, comme une
+    // vraie torche), portée moyenne et décroissance marquée : il éclaire ce
+    // que l'on regarde, à pied comme à bord du speeder, sans aplatir la nuit.
+    engine.scene.add(engine.camera);
+    var headlamp = new THREE.SpotLight(0xffe2b0, 0, 55, 0.5, 0.55, 1.4);
+    engine.camera.add(headlamp);
+    headlamp.target.position.set(0, 0, -1);
+    engine.camera.add(headlamp.target);
+    var headlampOn = false;
+    window.addEventListener('keydown', function (e) {
+      if (e.code !== 'KeyL') return;
+      headlampOn = !headlampOn;
+      headlamp.intensity = headlampOn ? 2.4 : 0;
+      showInfo(headlampOn ? 'Lampe frontale allumée.' : 'Lampe frontale éteinte.');
+    });
     // Minimap : disque centré sur le joueur figurant la rue du chenal et les
     // bâtiments, tourné selon la caméra (la direction visée reste en haut),
     // entouré d'un anneau boussole dont le N glisse à l'opposé de la vue.
