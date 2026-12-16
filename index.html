@@ -3750,6 +3750,10 @@ function createSpeederRide(engine, player) {
   var bank = 0;
   var prevE = false;
   var rideClock = 0;
+  // Recentrage du regard : dernier yaw observé et moment du dernier
+  // mouvement de souris détecté, pour laisser la main au joueur.
+  var lastYaw = 0;
+  var lastLook = -10;
   // Sillage de poussière : réserve de sprites recyclés, émis au ras du sol
   // derrière le speeder quand il roule, comme les traînées des films.
   var smokeTexture = createSmokeTexture();
@@ -3826,6 +3830,7 @@ function createSpeederRide(engine, player) {
         var offZ = g.position.z - Math.sin(heading) * 1.7;
         player.position.set(offX, terrainHeight(offX, offZ) + EYE_HEIGHT, offZ);
         player.yaw = heading;
+        player.rideRoll = 0;
         player.riding = null;
         riding = null;
         speed = 0;
@@ -3845,6 +3850,19 @@ function createSpeederRide(engine, player) {
       bank += (targetBank - bank) * Math.min(1, delta * 5);
       g.rotation.z = bank;
       g.rotation.x = Math.sin(rideClock * 2.1) * 0.012;
+      // Regard : si la souris n'a pas bougé depuis plus d'une seconde, le yaw
+      // dérive doucement vers l'axe du speeder ; au premier pixel de souris,
+      // le joueur reprend la main instantanément (le yaw varie à nouveau).
+      var yawDelta = player.yaw - lastYaw;
+      if (Math.abs(yawDelta) > 0.00005) lastLook = rideClock;
+      lastYaw = player.yaw;
+      if (rideClock - lastLook > 1.2) {
+        var yawDiff = heading - player.yaw;
+        yawDiff = Math.atan2(Math.sin(yawDiff), Math.cos(yawDiff));
+        player.yaw += yawDiff * Math.min(1, delta * 1.1);
+      }
+      // La caméra épouse une partie du roulis du speeder.
+      player.rideRoll = bank * 0.55;
       // Avancée dans l'axe du fuseau, bornée au plateau de jeu.
       g.position.x += -Math.sin(heading) * speed * delta;
       g.position.z += -Math.cos(heading) * speed * delta;
@@ -3903,8 +3921,9 @@ function createSpeederRide(engine, player) {
       riding.collider.x = g.position.x;
       riding.collider.z = g.position.z;
       // Le pilote est assis sur la selle : l'œil plane au-dessus du coussin
-      // (selle à ~1.32 local), au niveau du guidon, jamais dans le fuselage.
-      player.position.set(g.position.x, g.position.y + 2.0, g.position.z);
+      // (selle à ~1.32 local), au niveau du guidon, jamais dans le fuselage,
+      // avec un léger tangage qui suit le flottement de la carrosserie.
+      player.position.set(g.position.x, g.position.y + 2.0 + Math.sin(rideClock * 2.1) * 0.04, g.position.z);
     }
   };
 }
@@ -3952,9 +3971,11 @@ function Player(camera, domElement, rockColliders) {
 Player.prototype.update = function (delta) {
   // À bord du speeder : le contrôleur de conduite (createSpeederRide) fixe la
   // position ; ici, seul le suivi caméra reste actif, sans marche ni collisions.
+  // Le roulis du speeder est transmis via rideRoll pour pencher la vue.
   if (this.riding) {
     this.camera.position.copy(this.position);
     this.camera.rotation.set(this.pitch, this.yaw, 0);
+    this.camera.rotation.z = this.rideRoll || 0;
     return;
   }
   var forwardInput = (this.keys['KeyW'] ? 1 : 0) - (this.keys['KeyS'] ? 1 : 0);
