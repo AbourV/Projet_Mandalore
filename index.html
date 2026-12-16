@@ -106,6 +106,16 @@ var SUN_LIGHT_INTENSITY = 1.1;
 var DAY_CYCLE_SECONDS = 360;
 var DAY_SUN_ELEVATION_MAX = 0.85;
 var NIGHT_EMISSIVE_BOOST = 0.6;
+// Speeder pilotable : vitesse de pointe, marche arrière, cadence de braquage,
+// hauteur de sustentation et distance de monte avec la touche E.
+var SPEEDER_MAX_SPEED = 26;
+var SPEEDER_REVERSE_SPEED = 7;
+var SPEEDER_TURN_RATE = 1.7;
+var SPEEDER_HOVER = 1.05;
+var SPEEDER_MOUNT_DIST = 3.2;
+// Registre des speeders garés : rempli par les constructeurs de colonies,
+// lu par le contrôleur de conduite pour la monte et l'animation.
+var speederVehicles = [];
 var TERRAIN_SIZE = 2000;
 var TERRAIN_SEGMENTS = 426;
 // Répétitions de la texture de sol : 60 donne une période de 33 m, assez large
@@ -181,7 +191,7 @@ var MASSIFS = [
   { x: -350, z: -520, radius: 330, height: 70, freq: 0.005, seed: 707.1 }
 ];
 
-var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — Échap : libérer la souris.';
+var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — E : speeder — Échap : libérer la souris.';
 var HINT_UNLOCKED = 'Cliquez sur la scène pour prendre le contrôle.';
 
 function showInfo(text, isError) {
@@ -1942,7 +1952,11 @@ function createColony() {
     speeder.position.set(x, groundY + 0.32, z);
     speeder.rotation.y = rot;
     group.add(speeder);
-    colliders.push({ x: x, z: z, r: 1.1 });
+    // Véhicule pilotable : enregistré avec son collider, que le contrôleur
+    // de conduite neutralisera pendant la monte (voir createSpeederRide).
+    var collider = { x: x, z: z, r: 1.1 };
+    colliders.push(collider);
+    speederVehicles.push({ group: speeder, collider: collider });
   }
 
   // Sols : rue principale nord-sud, place centrale circulaire et deux ruelles
@@ -3259,7 +3273,10 @@ function createTrenchColony() {
     speeder.position.set(x, terrainHeight(x, z) + (lift || 0), z);
     speeder.rotation.y = rot;
     group.add(speeder);
-    colliders.push({ x: x, z: z, r: 1.1 });
+    // Véhicule pilotable : même enregistrement que pour le pad de la colonie.
+    var collider = { x: x, z: z, r: 1.1 };
+    colliders.push(collider);
+    speederVehicles.push({ group: speeder, collider: collider });
   }
 
   // Rue pavée drapée sur le lit de la coulée.
@@ -3721,6 +3738,109 @@ function createDayNightCycle(engine, world) {
   };
 }
 
+// Contrôleur de conduite des speeders : à proximité d'un véhicule garé, la
+// touche E fait monter le joueur ; W accélère, A/D braquent, S freine et
+// E redescend. Pendant la monte, le collider du speeder est neutralisé (le
+// pilote ne doit pas se faire repousser par son propre véhicule) puis
+// repositionné au démontage ; le joueur garde la souris libre pour regarder.
+function createSpeederRide(engine, player) {
+  var riding = null;
+  var speed = 0;
+  var heading = 0;
+  var bank = 0;
+  var prevE = false;
+  var rideClock = 0;
+  return {
+    update: function (delta) {
+      // Front montant de la touche E : une seule action par appui.
+      var eNow = !!player.keys['KeyE'];
+      var pressed = eNow && !prevE;
+      prevE = eNow;
+      rideClock += delta;
+      if (!riding) {
+        if (!pressed) return;
+        // Monte : speeder garé le plus proche dans le rayon de monte.
+        var best = null;
+        var bestDist = SPEEDER_MOUNT_DIST;
+        for (var i = 0; i < speederVehicles.length; i++) {
+          var vehicle = speederVehicles[i];
+          var d = Math.hypot(player.position.x - vehicle.group.position.x, player.position.z - vehicle.group.position.z);
+          if (d < bestDist) {
+            bestDist = d;
+            best = vehicle;
+          }
+        }
+        if (!best) return;
+        riding = best;
+        riding.collider.disabled = true;
+        speed = 0;
+        bank = 0;
+        heading = riding.group.rotation.y;
+        player.riding = true;
+        showInfo('Speeder : W accélère · A/D tournent · S freine · E descendre.');
+        return;
+      }
+      var g = riding.group;
+      // Démontage : le joueur est posé à côté du speeder, regard vers l'avant.
+      if (pressed) {
+        riding.collider.disabled = false;
+        riding.collider.x = g.position.x;
+        riding.collider.z = g.position.z;
+        // Décalage latéral : à droite du fuseau, perpendiculaire à la marche.
+        var offX = g.position.x + Math.cos(heading) * 1.7;
+        var offZ = g.position.z - Math.sin(heading) * 1.7;
+        player.position.set(offX, terrainHeight(offX, offZ) + EYE_HEIGHT, offZ);
+        player.yaw = heading;
+        player.riding = null;
+        riding = null;
+        speed = 0;
+        return;
+      }
+      // Conduite : vitesse cible selon la pédale, approche progressive,
+      // décélération plus franche quand on relâche tout.
+      var throttle = (player.keys['KeyW'] ? 1 : 0) - (player.keys['KeyS'] ? 1 : 0);
+      var steer = (player.keys['KeyD'] ? 1 : 0) - (player.keys['KeyA'] ? 1 : 0);
+      var target = throttle > 0 ? SPEEDER_MAX_SPEED : (throttle < 0 ? -SPEEDER_REVERSE_SPEED : 0);
+      speed += (target - speed) * Math.min(1, delta * (throttle !== 0 ? 0.55 : 1.4));
+      heading -= steer * SPEEDER_TURN_RATE * delta;
+      g.rotation.y = heading;
+      // Inclinaison en virage : penche d'autant plus que la vitesse est haute,
+      // amortie pour éviter le basculement instantané.
+      var targetBank = -steer * 0.3 * Math.min(1, Math.abs(speed) / SPEEDER_MAX_SPEED);
+      bank += (targetBank - bank) * Math.min(1, delta * 5);
+      g.rotation.z = bank;
+      g.rotation.x = Math.sin(rideClock * 2.1) * 0.012;
+      // Avancée dans l'axe du fuseau, bornée au plateau de jeu.
+      g.position.x += -Math.sin(heading) * speed * delta;
+      g.position.z += -Math.cos(heading) * speed * delta;
+      g.position.x = Math.max(-GROUND_LIMIT, Math.min(GROUND_LIMIT, g.position.x));
+      g.position.z = Math.max(-GROUND_LIMIT, Math.min(GROUND_LIMIT, g.position.z));
+      // Sustentation : le speeder épouse le sol avec un léger flottement.
+      var groundY = terrainHeight(g.position.x, g.position.z) + SPEEDER_HOVER;
+      g.position.y += (groundY - g.position.y) * Math.min(1, delta * 6);
+      // Obstacles : même répulsion que le joueur, mais on perd de la vitesse
+      // au contact au lieu de s'arrêter net.
+      for (var c = 0; c < player.rockColliders.length; c++) {
+        var rock = player.rockColliders[c];
+        if (rock.disabled) continue;
+        var rdx = g.position.x - rock.x;
+        var rdz = g.position.z - rock.z;
+        var dist = Math.hypot(rdx, rdz);
+        var minDist = rock.r + 1.4;
+        if (dist < minDist && dist > 0.0001) {
+          g.position.x = rock.x + (rdx / dist) * minDist;
+          g.position.z = rock.z + (rdz / dist) * minDist;
+          speed *= 0.4;
+        }
+      }
+      riding.collider.x = g.position.x;
+      riding.collider.z = g.position.z;
+      // Le pilote est assis sur la selle : sa position vient du véhicule.
+      player.position.set(g.position.x, g.position.y + 1.0, g.position.z);
+    }
+  };
+}
+
 function Player(camera, domElement, rockColliders) {
   this.camera = camera;
   this.domElement = domElement;
@@ -3762,6 +3882,13 @@ function Player(camera, domElement, rockColliders) {
   window.addEventListener('blur', function () { self.keys = {}; });
 }
 Player.prototype.update = function (delta) {
+  // À bord du speeder : le contrôleur de conduite (createSpeederRide) fixe la
+  // position ; ici, seul le suivi caméra reste actif, sans marche ni collisions.
+  if (this.riding) {
+    this.camera.position.copy(this.position);
+    this.camera.rotation.set(this.pitch, this.yaw, 0);
+    return;
+  }
   var forwardInput = (this.keys['KeyW'] ? 1 : 0) - (this.keys['KeyS'] ? 1 : 0);
   var strafeInput = (this.keys['KeyD'] ? 1 : 0) - (this.keys['KeyA'] ? 1 : 0);
   // Sprint tant qu'il reste de l'endurance : la barre se vide pendant
@@ -3787,6 +3914,8 @@ Player.prototype.update = function (delta) {
   }
   for (var c = 0; c < this.rockColliders.length; c++) {
     var rock = this.rockColliders[c];
+    // Collider désactivé : véhicule actuellement piloté par le joueur.
+    if (rock.disabled) continue;
     var rdx = this.position.x - rock.x;
     var rdz = this.position.z - rock.z;
     var dist = Math.hypot(rdx, rdz);
@@ -3838,6 +3967,9 @@ try {
     engine.add(world.trenchColony);
     var player = new Player(engine.camera, engine.renderer.domElement, world.rockColliders);
     engine.add(player);
+    // Conduite des speeders : enregistré après le joueur pour que la position
+    // du pilote soit à jour avant le rendu de la frame.
+    engine.add(createSpeederRide(engine, player));
     // Minimap : disque centré sur le joueur figurant la rue du chenal et les
     // bâtiments, tourné selon la caméra (la direction visée reste en haut),
     // entouré d'un anneau boussole dont le N glisse à l'opposé de la vue.
