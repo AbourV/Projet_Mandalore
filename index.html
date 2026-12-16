@@ -4058,21 +4058,29 @@ try {
     // joueur dans la même frame — l'inverse laissait la caméra une frame
     // derrière le speeder, d'où un avançage saccadé.
     engine.updatables.unshift(createSpeederRide(engine, player));
-    // Lampe frontale : projecteur chaud attaché à la caméra, activé avec L.
-    // Cône large à cœur solide et axe à peine relevé : le sol devant soi est
-    // éclairé franchement jusqu'à plusieurs dizaines de mètres, sans que le
-    // faisceau ne file au-dessus de l'horizon en regardant droit devant.
-    engine.scene.add(engine.camera);
+    // Lampe frontale : projecteur chaud activé avec L. Le projecteur et sa
+    // cible sont posés dans la scène et pilotés explicitement chaque frame :
+    // la cible est placée loin devant la caméra dans la direction exacte du
+    // regard, le faisceau éclaire donc toujours ce que le joueur regarde.
     var headlamp = new THREE.SpotLight(0xffe2b0, 0, 90, 0.45, 0.4, 1.1);
-    engine.camera.add(headlamp);
-    headlamp.target.position.set(0, 0.08, -1);
-    engine.camera.add(headlamp.target);
+    engine.scene.add(headlamp);
+    engine.scene.add(headlamp.target);
     var headlampOn = false;
     window.addEventListener('keydown', function (e) {
       if (e.code !== 'KeyL') return;
       headlampOn = !headlampOn;
       headlamp.intensity = headlampOn ? 2.8 : 0;
       showInfo(headlampOn ? 'Lampe frontale allumée.' : 'Lampe frontale éteinte.');
+    });
+    var headlampDir = new THREE.Vector3();
+    engine.add({
+      update: function () {
+        // Direction exacte du regard (le monde de la caméra est rafraîchi
+        // par getWorldDirection), cible à 40 m devant l'œil du joueur.
+        headlamp.position.copy(engine.camera.position);
+        engine.camera.getWorldDirection(headlampDir);
+        headlamp.target.position.copy(engine.camera.position).addScaledVector(headlampDir, 40);
+      }
     });
     // Minimap : disque centré sur le joueur figurant la rue du chenal et les
     // bâtiments, tourné selon la caméra (la direction visée reste en haut),
