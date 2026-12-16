@@ -3663,23 +3663,50 @@ function createWorld(scene, renderer) {
   // y pousse les colliders des caisses après coup, joueur et speeder lisant
   // tous deux ce même tableau vivant.
   var worldColliders = rocks.colliders.concat(fumaroles.colliders, oldColony.colliders, trenchColony.colliders);
+  // Repères le long du chenal (miroirs de trenchPoint/trenchNormal de la
+  // colonie) : les caisses sont ancrées au bord du lit, côté échoppes.
+  function trenchCenterAt(t) {
+    var segs = TRENCH_POINTS.length - 1;
+    var s = Math.min(segs - 1, Math.max(0, Math.floor(t * segs)));
+    var f = t * segs - s;
+    var a = TRENCH_POINTS[s], b = TRENCH_POINTS[s + 1];
+    return { x: a[0] + (b[0] - a[0]) * f, z: a[1] + (b[1] - a[1]) * f };
+  }
+  function trenchNormalAt(t) {
+    var segs = TRENCH_POINTS.length - 1;
+    var s = Math.min(segs - 1, Math.max(0, Math.floor(t * segs)));
+    var a = TRENCH_POINTS[s], b = TRENCH_POINTS[s + 1];
+    var dx = b[0] - a[0], dz = b[1] - a[1];
+    var len = Math.hypot(dx, dz) || 1;
+    return { x: -dz / len, z: dx / len };
+  }
   var glbLoader = new THREE.GLTFLoader();
+  // Emplacements : alternance des deux berges à 8-10 m de l'axe, pile dans
+  // la bande des échoppes et caisses de déco, jamais sur le pavé central.
+  // La caisse jaune cylindrique est agrandie (scale) avec un collider à suivre.
   var crateSpots = [
-    { file: 'assets/caisse_ravitaillement_simple.glb', x: 9.5, z: -49, rot: 0.9 },
-    { file: 'assets/caisse_ravitaillement_simple.glb', x: 4.5, z: -43, rot: 2.2 },
-    { file: 'assets/caisse_ravitaillement_simple.glb', x: 5.5, z: -60, rot: 0.4 },
-    { file: 'assets/caisse_cylindre_jaune.glb', x: -4.5, z: -78, rot: -0.6 },
-    { file: 'assets/caisse_ravitaillement_simple.glb', x: 4, z: -102, rot: 1.1 },
-    { file: 'assets/caisse_cylindre_jaune.glb', x: -5, z: -128, rot: 0.2 },
-    { file: 'assets/caisse_ravitaillement_simple.glb', x: 3.5, z: -155, rot: -0.9 },
-    { file: 'assets/caisse_cylindre_jaune.glb', x: -4, z: -185, rot: 0.7 },
-    { file: 'assets/caisse_cylindre_jaune.glb', x: -545, z: 496, rot: 0.8 },
-    { file: 'assets/caisse_ravitaillement_simple.glb', x: -553, z: 503, rot: -0.4 }
+    { file: 'assets/caisse_ravitaillement_simple.glb', t: 0.15, side: 1, dist: 9.2, rot: 0.4, scale: 1, r: 0.55 },
+    { file: 'assets/caisse_cylindre_jaune.glb', t: 0.2, side: -1, dist: 8.6, rot: -0.5, scale: 1.7, r: 0.85 },
+    { file: 'assets/caisse_ravitaillement_simple.glb', t: 0.28, side: 1, dist: 9.8, rot: 1.2, scale: 1, r: 0.55 },
+    { file: 'assets/caisse_cylindre_jaune.glb', t: 0.36, side: -1, dist: 9, rot: 0.3, scale: 1.7, r: 0.85 },
+    { file: 'assets/caisse_ravitaillement_simple.glb', t: 0.48, side: 1, dist: 8.8, rot: -0.8, scale: 1, r: 0.55 },
+    { file: 'assets/caisse_cylindre_jaune.glb', t: 0.56, side: -1, dist: 9.6, rot: 1.5, scale: 1.7, r: 0.85 },
+    { file: 'assets/caisse_ravitaillement_simple.glb', t: 0.66, side: 1, dist: 9.4, rot: 0.6, scale: 1, r: 0.55 },
+    { file: 'assets/caisse_cylindre_jaune.glb', t: 0.76, side: -1, dist: 8.8, rot: -1.2, scale: 1.7, r: 0.85 },
+    { file: 'assets/caisse_cylindre_jaune.glb', x: -545, z: 496, rot: 0.8, scale: 1.7, r: 0.85 },
+    { file: 'assets/caisse_ravitaillement_simple.glb', x: -553, z: 503, rot: -0.4, scale: 1, r: 0.55 }
   ];
+  crateSpots.forEach(function (spot) {
+    if (spot.t === undefined) return;
+    var cp = trenchCenterAt(spot.t), cn = trenchNormalAt(spot.t);
+    spot.x = cp.x + cn.x * spot.side * spot.dist;
+    spot.z = cp.z + cn.z * spot.side * spot.dist;
+  });
   function placeGlbCrate(model, spot) {
     var crate = model.scene.clone(true);
     crate.position.set(spot.x, terrainHeight(spot.x, spot.z), spot.z);
     crate.rotation.y = spot.rot;
+    crate.scale.set(spot.scale, spot.scale, spot.scale);
     crate.traverse(function (node) {
       if (node.isMesh) {
         node.castShadow = true;
@@ -3687,7 +3714,7 @@ function createWorld(scene, renderer) {
       }
     });
     scene.add(crate);
-    worldColliders.push({ x: spot.x, z: spot.z, r: 0.55 });
+    worldColliders.push({ x: spot.x, z: spot.z, r: spot.r });
   }
   ['assets/caisse_ravitaillement_simple.glb', 'assets/caisse_cylindre_jaune.glb'].forEach(function (file) {
     glbLoader.load(file, function (gltf) {
