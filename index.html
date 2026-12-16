@@ -3750,6 +3750,22 @@ function createSpeederRide(engine, player) {
   var bank = 0;
   var prevE = false;
   var rideClock = 0;
+  // Sillage de poussière : réserve de sprites recyclés, émis au ras du sol
+  // derrière le speeder quand il roule, comme les traînées des films.
+  var smokeTexture = createSmokeTexture();
+  var DUST_POOL = 28;
+  var puffs = [];
+  var dustGroup = new THREE.Group();
+  engine.scene.add(dustGroup);
+  for (var p = 0; p < DUST_POOL; p++) {
+    var dustMaterial = new THREE.SpriteMaterial({ map: smokeTexture, transparent: true, opacity: 0, depthWrite: false, color: 0x8f7f6d });
+    var dustSprite = new THREE.Sprite(dustMaterial);
+    dustSprite.visible = false;
+    dustGroup.add(dustSprite);
+    puffs.push({ sprite: dustSprite, life: 0, ttl: 1, vx: 0, vy: 0, vz: 0, baseScale: 1, strength: 0 });
+  }
+  var nextPuff = 0;
+  var emitClock = 0;
   return {
     update: function (delta) {
       // Front montant de la touche E : une seule action par appui.
@@ -3757,6 +3773,25 @@ function createSpeederRide(engine, player) {
       var pressed = eNow && !prevE;
       prevE = eNow;
       rideClock += delta;
+      // Vieillissement du sillage : les bouffées dérivent, grossissent et
+      // fondent, monté ou pas, pour ne pas s'effacer brutalement au démontage.
+      for (var dp = 0; dp < DUST_POOL; dp++) {
+        var aged = puffs[dp];
+        if (!aged.sprite.visible) continue;
+        aged.life += delta;
+        if (aged.life >= aged.ttl) {
+          aged.sprite.visible = false;
+          continue;
+        }
+        var k = aged.life / aged.ttl;
+        aged.sprite.position.x += aged.vx * delta;
+        aged.sprite.position.y += aged.vy * delta;
+        aged.sprite.position.z += aged.vz * delta;
+        aged.vy *= 1 - delta * 0.7;
+        var s = aged.baseScale * (1 + k * 2.4);
+        aged.sprite.scale.set(s, s, 1);
+        aged.sprite.material.opacity = 0.4 * aged.strength * Math.sin(Math.min(1, k * 1.1) * Math.PI);
+      }
       if (!riding) {
         if (!pressed) return;
         // Monte : speeder garé le plus proche dans le rayon de monte.
@@ -3818,6 +3853,37 @@ function createSpeederRide(engine, player) {
       // Sustentation : le speeder épouse le sol avec un léger flottement.
       var groundY = terrainHeight(g.position.x, g.position.z) + SPEEDER_HOVER;
       g.position.y += (groundY - g.position.y) * Math.min(1, delta * 6);
+      // Sillage : émission cadencée selon la vitesse, derrière les tuyères et
+      // au ras du sol, dérivant vers l'arrière et sur les côtés.
+      var speedRatio = Math.min(1, Math.abs(speed) / SPEEDER_MAX_SPEED);
+      if (speedRatio > 0.12) {
+        emitClock += delta;
+        var interval = 0.06 - speedRatio * 0.03;
+        while (emitClock >= interval) {
+          emitClock -= interval;
+          var puff = puffs[nextPuff];
+          nextPuff = (nextPuff + 1) % DUST_POOL;
+          puff.sprite.position.set(
+            g.position.x + Math.sin(heading) * 2.1 + (Math.random() - 0.5) * 0.5,
+            g.position.y - SPEEDER_HOVER + 0.4 + Math.random() * 0.3,
+            g.position.z + Math.cos(heading) * 2.1 + (Math.random() - 0.5) * 0.5
+          );
+          puff.life = 0;
+          puff.ttl = 0.9 + Math.random() * 0.5;
+          // La poussière reste quasiment sur place : le speeder la quitte,
+          // avec un léger rejet arrière et un souffle latéral aléatoire.
+          puff.vx = Math.sin(heading) * speed * 0.25 + (Math.random() - 0.5) * 2;
+          puff.vz = Math.cos(heading) * speed * 0.25 + (Math.random() - 0.5) * 2;
+          puff.vy = 1.1 + Math.random() * 0.9;
+          puff.strength = speedRatio;
+          puff.baseScale = 1.2 + Math.random() * 0.9;
+          var ps = puff.baseScale;
+          puff.sprite.scale.set(ps, ps, 1);
+          puff.sprite.visible = true;
+        }
+      } else {
+        emitClock = 0;
+      }
       // Obstacles : même répulsion que le joueur, mais on perd de la vitesse
       // au contact au lieu de s'arrêter net.
       for (var c = 0; c < player.rockColliders.length; c++) {
@@ -3835,8 +3901,9 @@ function createSpeederRide(engine, player) {
       }
       riding.collider.x = g.position.x;
       riding.collider.z = g.position.z;
-      // Le pilote est assis sur la selle : sa position vient du véhicule.
-      player.position.set(g.position.x, g.position.y + 1.0, g.position.z);
+      // Le pilote est assis sur la selle : l'œil plane au-dessus du coussin
+      // (selle à ~1.32 local), au niveau du guidon, jamais dans le fuselage.
+      player.position.set(g.position.x, g.position.y + 2.0, g.position.z);
     }
   };
 }
