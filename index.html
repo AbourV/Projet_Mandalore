@@ -52,6 +52,7 @@
   #binoc-zoom-bracket { top: 340px; right: 196px; height: 380px; border-left: none; }
   #binoc-zoom-tick { position: absolute; top: 346px; right: 198px; width: 12px; height: 8px; background: #d9e4d6; }
   #binoc-zoom-value { position: absolute; top: 726px; right: 196px; font-size: 18px; }
+  #binoc-range { position: absolute; bottom: 26px; left: 50%; transform: translateX(-50%); font-size: 18px; letter-spacing: 3px; font-weight: 700; }
 </style>
 </head>
 <body>
@@ -80,6 +81,7 @@
   <div id="binoc-zoom-bracket" class="binoc-bracket"></div>
   <div id="binoc-zoom-tick"></div>
   <div id="binoc-zoom-value">X1.0</div>
+  <div id="binoc-range">PORTÉE --- M</div>
 </div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script>
@@ -116,6 +118,9 @@ var SPEEDER_MOUNT_DIST = 3.2;
 // Registre des speeders garés : rempli par les constructeurs de colonies,
 // lu par le contrôleur de conduite pour la monte et l'animation.
 var speederVehicles = [];
+// Points d'intérêt de la minimap : sites lointains signalés en bord de disque
+// par une flèche orientée, pour naviguer à la boussole au-delà du disque.
+var minimapPois = [];
 var TERRAIN_SIZE = 2000;
 var TERRAIN_SEGMENTS = 426;
 // Répétitions de la texture de sol : 60 donne une période de 33 m, assez large
@@ -1674,6 +1679,9 @@ function createColony() {
   // décrits en coordonnées locales puis translatés par ce couple.
   var ox = COLONY_CENTER_X, oz = COLONY_CENTER_Z;
   var groundY = COLONY_GROUND_Y;
+  // Point d'intérêt de la minimap : l'ancienne ville, signalée en ocre en
+  // bord de disque même quand elle est hors de portée du radar.
+  minimapPois.push({ x: ox, z: oz, color: '#e8a34c' });
   // Tissus suspendus (fanions du portique) et horloge de leur oscillation.
   var clothPieces = [];
   var clothTime = 0;
@@ -3224,6 +3232,8 @@ function createTrenchColony() {
   function addWindTurbine(x, z) {
     var ground = terrainHeight(x, z);
     var turbine = new THREE.Group();
+    // Point d'intérêt de la minimap : chaque éolienne est signalée en clair.
+    minimapPois.push({ x: x, z: z, color: '#cfd6de' });
     // Socle et moyeu : double embase métallique posée au sol.
     var pad = new THREE.Mesh(new THREE.CylinderGeometry(1.6, 2, 0.45, 14), metalMaterial);
     pad.position.y = 0.22;
@@ -4132,6 +4142,31 @@ try {
           ctx.arc(bx, bz, Math.max(2.5, bldgs[b].r * scale), 0, Math.PI * 2);
           ctx.fill();
         }
+        // Points d'intérêt : pastille dans le disque, flèche en bord de
+        // disque orientée vers le site quand il dépasse le rayon du radar.
+        for (var pi = 0; pi < minimapPois.length; pi++) {
+          var poi = minimapPois[pi];
+          var pdx = (poi.x - px) * scale, pdz = (poi.z - pz) * scale;
+          var pdist = Math.hypot(pdx, pdz);
+          ctx.fillStyle = poi.color;
+          if (pdist <= half - 8) {
+            ctx.beginPath();
+            ctx.arc(pdx, pdz, 3.5, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            var pux = pdx / pdist, puz = pdz / pdist;
+            ctx.save();
+            ctx.translate(pux * (half - 9), puz * (half - 9));
+            ctx.rotate(Math.atan2(pux, -puz));
+            ctx.beginPath();
+            ctx.moveTo(0, -6);
+            ctx.lineTo(4.5, 4);
+            ctx.lineTo(-4.5, 4);
+            ctx.closePath();
+            ctx.fill();
+            ctx.restore();
+          }
+        }
         // Flèche du joueur au centre : repasse en repère écran pour pointer
         // toujours vers le haut de la carte, direction de la caméra.
         ctx.rotate(yaw);
@@ -4160,6 +4195,12 @@ try {
     var BINOC_BASE_FOV = 60; // fov de la caméra au repos
     var binocZoom = 1;       // zoom effectif, interpolé vers le cran visé
     var binocZoomTarget = 1; // cran visé : 1.0, 1.5, 2.0, 2.5 ou 3.0
+    // Télémètre : raycaster partagé et horloge de throttle (mesure à ~8 Hz).
+    var binocRange = document.getElementById('binoc-range');
+    var binocRangeClock = 0;
+    var binocRaycaster = new THREE.Raycaster();
+    binocRaycaster.far = 600;
+    binocRaycaster.camera = engine.camera;
     // Resserre le fov de la caméra pour un zoom donné et rafraîchit la matrice.
     function applyBinocFov() {
       engine.camera.fov = BINOC_BASE_FOV / binocZoom;
@@ -4207,6 +4248,31 @@ try {
         binocAzValue.textContent = String(Math.round(yawDeg > 180 ? yawDeg - 360 : yawDeg));
         // Le curseur d'azimut balaie l'échelle gauche secteur par secteur.
         binocAzTick.style.top = (354 + ((yawDeg % 45) / 45) * 352) + 'px';
+        // Télémètre : distance du premier obstacle dans l'axe du regard,
+        // terrain par marche analytique et bâtiments par raycast, throttlé.
+        binocRangeClock += delta;
+        if (binocRangeClock >= 0.12) {
+          binocRangeClock = 0;
+          var rayOx = engine.camera.position.x, rayOy = engine.camera.position.y, rayOz = engine.camera.position.z;
+          var range = null;
+          for (var stp = 1; stp <= 60; stp++) {
+            var stepDist = (stp / 60) * 600;
+            if (terrainHeight(rayOx + minimapForward.x * stepDist, rayOz + minimapForward.z * stepDist) + 0.5 > rayOy + minimapForward.y * stepDist) {
+              range = stepDist;
+              break;
+            }
+          }
+          binocRaycaster.set(engine.camera.position, minimapForward);
+          var rangeHits = binocRaycaster.intersectObjects([world.colony.group, world.trenchColony.group], true);
+          for (var rh = 0; rh < rangeHits.length; rh++) {
+            // Seuls les maillages bloquent : les sprites de fumée sont transparents.
+            if (rangeHits[rh].object.isMesh) {
+              if (range === null || rangeHits[rh].distance < range) range = rangeHits[rh].distance;
+              break;
+            }
+          }
+          binocRange.textContent = 'PORTÉE ' + (range === null ? '---' : Math.round(range)) + ' M';
+        }
       }
     });
     // Effets d'atmosphère : mirage de chaleur sur l'horizon (suit la caméra),
