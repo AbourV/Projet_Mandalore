@@ -174,6 +174,10 @@ var BLASTER_SPECS = [
   {
     file: 'assets/fusil_mn_nevarro.glb', name: 'Fusil MN', key: 'Digit1',
     scale: 0.85, viewPos: [0.3, -0.27, -0.5], adsZ: -0.5, adsFov: 42,
+    // Le boîtier de culasse dépasse la ligne de mire du voyant : on abaisse
+    // l'arme en visée pour que les parties proches quittent le champ, l'anneau
+    // (loin) restant au centre.
+    adsYTrim: -0.06,
     fireInterval: 1.2, auto: false, spread: 0.0015, kick: 0.014,
     boltColor: 0xff3830, boltRadius: 0.05, tracerLife: 0.14,
     soundFreq: 240, soundTime: 0.22
@@ -436,7 +440,9 @@ function createBlasters(engine, player) {
         var hipX = spec.viewPos[0] + Math.sin(swayClock * 1.6) * 0.004 * swayAmp;
         var hipY = spec.viewPos[1] + Math.sin(swayClock * 2.3) * 0.003 * swayAmp;
         var hipZ = spec.viewPos[2] + holderKick;
-        var adsY = -spec.sightHeight + spec.sightOffset;
+        // Ligne de mire centrée, corrigée d'un trim par arme (arme trop haute
+        // quand un élément du récepteur masque le voyant).
+        var adsY = -spec.sightHeight + spec.sightOffset + (spec.adsYTrim || 0);
         holder.position.set(
           hipX + (0 - hipX) * adsT,
           hipY + (adsY - hipY) * adsT,
