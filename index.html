@@ -142,12 +142,11 @@ function dressSpeederWithGlb(group) {
   });
   group.add(model);
 }
-// Normalise le GLB (export Sketchfab Z-up, ~30 unités de long) : remise à plat
-// — l'avant du speeder, à +Y dans le fichier, doit pointer vers -Z comme le
-// reste du jeu — réduction à l'échelle du jeu, sol ramené à y=0 et axes centrés.
+// Normalise le GLB (export Sketchfab : le nœud racine porte déjà la matrice
+// Z-up → Y-up, et l'avant du speeder arrive aligné sur -Z comme le reste du
+// jeu) : réduction à l'échelle du jeu, sol ramené à y=0 et axes centrés.
 new THREE.GLTFLoader().load('assets/star_wars_speeder_bike_lowpoly.glb', function (gltf) {
   var raw = gltf.scene;
-  raw.rotation.x = -Math.PI / 2;
   raw.scale.set(0.165, 0.165, 0.165);
   raw.updateMatrixWorld(true);
   var box = new THREE.Box3().setFromObject(raw);
