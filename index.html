@@ -214,7 +214,8 @@ BLASTER_SPECS.forEach(function (spec, index) {
   new THREE.GLTFLoader().load(spec.file, function (gltf) {
     blasterTemplates[index] = normalizeBlasterModel(gltf.scene, spec);
   }, undefined, function () {
-    // Échec de chargement : l'arme reste simplement indisponible.
+    // Échec de chargement : signalé, l'arme reste simplement indisponible.
+    showInfo('Blaster non chargé : ' + spec.file);
   });
 });
 
@@ -222,10 +223,16 @@ BLASTER_SPECS.forEach(function (spec, index) {
 // par les touches 1/2 (represser la même rerange l'arme), tir au clic gauche —
 // coup par coup pour le MN, rafale maintenue pour le compact.
 function createBlasters(engine, player) {
+  // La caméra doit faire partie du graphe de la scène : sinon ses enfants
+  // (l'arme en vue subjective) ne sont jamais rendus.
+  engine.scene.add(engine.camera);
   var holder = new THREE.Group();
   engine.camera.add(holder);
   var raycaster = new THREE.Raycaster();
   raycaster.far = 260;
+  // Requis par le raycast contre les sprites (fumées des fumerolles) : sans
+  // caméra assignée, Sprite.raycast déréférence null et plante la boucle.
+  raycaster.camera = engine.camera;
   var desired = -1;   // arme demandée par les touches
   var attached = -2;  // arme effectivement accrochée à la vue
   var triggerHeld = false;
@@ -310,8 +317,14 @@ function createBlasters(engine, player) {
     dir.normalize();
     raycaster.set(origin, dir);
     var hits = raycaster.intersectObjects(blasterHitTargets, true);
+    // Seuls les maillages arrêtent un bolt : les sprites (fumées) sont
+    // traversés, sinon leur intersection parasite le point d'impact.
+    var hit = null;
+    for (var h = 0; h < hits.length; h++) {
+      if (hits[h].object.isMesh) { hit = hits[h]; break; }
+    }
     var end = origin.clone().addScaledVector(dir, 240);
-    if (hits.length) end.copy(hits[0].point);
+    if (hit) end.copy(hit.point);
     var start = muzzleWorld(spec, gun);
     var tracer = tracers[tracerCursor];
     tracerCursor = (tracerCursor + 1) % tracers.length;
@@ -323,7 +336,7 @@ function createBlasters(engine, player) {
     tracer.mesh.visible = true;
     tracer.life = 0;
     tracer.ttl = spec.tracerLife;
-    if (hits.length) {
+    if (hit) {
       var imp = impacts[impactCursor];
       impactCursor = (impactCursor + 1) % impacts.length;
       imp.sprite.position.copy(end).addScaledVector(dir, -0.2);
