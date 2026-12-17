@@ -212,26 +212,43 @@ function normalizeBlasterModel(raw, spec) {
   spec.halfLength = (box.max.z - box.min.z) / 2;
   // Ligne de mire : par défaut le sommet du modèle (les organes de visée
   // dépassent de tout). Si un matériau « voyant » existe, le centre vertical
-  // de ses vertices est le trou de l'anneau — la vraie ligne de tir, plus
-  // basse que le sommet — avec un décalage quasi nul vers le centre écran.
+  // de SES vertices — et non de toute la maille, qui est multi-matières —
+  // est le trou de l'anneau, la vraie ligne de tir.
   spec.sightHeight = box.max.y - center.y;
   spec.sightOffset = 0.01;
+  var sightX = null;
   raw.traverse(function (node) {
     if (!node.isMesh) return;
     var mats = Array.isArray(node.material) ? node.material : [node.material];
-    var isSight = mats.some(function (mt) { return mt && mt.name && mt.name.indexOf('voyant') >= 0; });
-    if (!isSight) return;
     var pos = node.geometry.attributes.position;
+    var idx = node.geometry.index;
     var v = new THREE.Vector3();
-    var ymin = Infinity, ymax = -Infinity;
-    for (var k = 0; k < pos.count; k++) {
-      v.fromBufferAttribute(pos, k).applyMatrix4(node.matrixWorld);
-      ymin = Math.min(ymin, v.y);
-      ymax = Math.max(ymax, v.y);
+    // Une maille multi-matières découpe ses primitives en groupes : ne lire
+    // que les sommets du groupe portant le matériau voyant.
+    var groups = node.geometry.groups.length ? node.geometry.groups
+      : [{ start: 0, count: idx ? idx.count : pos.count, materialIndex: 0 }];
+    for (var g = 0; g < groups.length; g++) {
+      var grp = groups[g];
+      var mt = mats[grp.materialIndex];
+      if (!mt || !mt.name || mt.name.indexOf('voyant') < 0) continue;
+      var ymin = Infinity, ymax = -Infinity, xsum = 0, n = 0;
+      for (var k = grp.start; k < grp.start + grp.count; k++) {
+        var vi = idx ? idx.getX(k) : k;
+        v.fromBufferAttribute(pos, vi).applyMatrix4(node.matrixWorld);
+        ymin = Math.min(ymin, v.y);
+        ymax = Math.max(ymax, v.y);
+        xsum += v.x;
+        n++;
+      }
+      // Milieu vertical de l'anneau = trou de visée ; moyenne en x = axe du canon.
+      spec.sightHeight = (ymin + ymax) / 2 - center.y;
+      sightX = xsum / n;
+      spec.sightOffset = 0.002;
     }
-    spec.sightHeight = (ymin + ymax) / 2 - center.y;
-    spec.sightOffset = 0.002;
   });
+  // Centrer la mire (et non la boîte englobante) sur l'axe du regard : les
+  // détails latéraux de la carrosserie ne doivent pas décaler la ligne de tir.
+  raw.position.set(-(sightX !== null ? sightX : center.x), -center.y, -center.z);
   return gun;
 }
 BLASTER_SPECS.forEach(function (spec, index) {
