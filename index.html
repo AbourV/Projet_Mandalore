@@ -4042,10 +4042,15 @@ function createSpeederRide(engine, player) {
       }
       riding.collider.x = g.position.x;
       riding.collider.z = g.position.z;
-      // Le pilote est assis sur la selle : l'œil plane au-dessus du coussin
-      // (selle à ~1.32 local), au niveau du guidon, jamais dans le fuselage,
-      // avec un léger tangage qui suit le flottement de la carrosserie.
-      player.position.set(g.position.x, g.position.y + 2.0 + Math.sin(rideClock * 2.1) * 0.04, g.position.z);
+      // Le pilote est assis sur la selle, reculé derrière l'axe du speeder
+      // (le guidon du modèle GLB est bien devant) : décalage vers l'arrière
+      // le long de l'axe de marche, avec un léger tangage qui suit le
+      // flottement de la carrosserie.
+      player.position.set(
+        g.position.x + Math.sin(heading) * 0.7,
+        g.position.y + 2.0 + Math.sin(rideClock * 2.1) * 0.04,
+        g.position.z + Math.cos(heading) * 0.7
+      );
     }
   };
 }
