@@ -180,7 +180,7 @@ var BLASTER_SPECS = [
     adsYTrim: -0.06,
     fireInterval: 1.2, auto: false, spread: 0.0015, kick: 0.014,
     boltColor: 0xff3830, boltRadius: 0.05, tracerLife: 0.14,
-    gunKick: 0.11,
+    gunKick: 0.11, impactSize: 0.9,
     soundFreq: 240, soundTime: 0.22
   },
   {
@@ -190,7 +190,7 @@ var BLASTER_SPECS = [
     boltColor: 0xffa040, boltRadius: 0.032, tracerLife: 0.08,
     // Recul de la SMG : poussée vers l'arrière dominante, le canon bascule
     // à peine (juste de quoi sentir le départ, sans perdre la mire).
-    gunKick: 0.07, kickRiseFactor: 0.45,
+    gunKick: 0.07, kickRiseFactor: 0.45, impactSize: 0.5,
     soundFreq: 520, soundTime: 0.09
   }
 ];
@@ -361,6 +361,25 @@ function createBlasters(engine, player) {
     impacts.push({ sprite: impactSprite, life: 0 });
   }
   var impactCursor = 0;
+  // Traces de brûlé : plans plaqués sur la surface touchée, orientés selon la
+  // normale, qui tiennent 6 s puis s'estompent. Chaque trace a son matériau
+  // pour fondre indépendamment quand elle est recyclée.
+  var scorchTexture = createScorchTexture();
+  var SCORCH_TTL = 6;
+  var scorches = [];
+  for (var k = 0; k < 30; k++) {
+    var scorchMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshBasicMaterial({
+        map: scorchTexture, transparent: true, opacity: 0,
+        depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2
+      })
+    );
+    scorchMesh.visible = false;
+    engine.scene.add(scorchMesh);
+    scorches.push({ mesh: scorchMesh, life: 0 });
+  }
+  var scorchCursor = 0;
   // Départ du bolt : extrémité avant du modèle en main, recalée en monde.
   function muzzleWorld(spec, gun) {
     engine.camera.updateMatrixWorld(true);
@@ -403,9 +422,22 @@ function createBlasters(engine, player) {
       imp.sprite.position.copy(end).addScaledVector(dir, -0.2);
       imp.sprite.material.color.setHex(spec.boltColor);
       imp.sprite.material.opacity = 0.9;
-      imp.sprite.scale.set(0.55, 0.55, 1);
+      imp.sprite.scale.set(spec.impactSize || 0.55, spec.impactSize || 0.55, 1);
       imp.sprite.visible = true;
       imp.life = 0;
+      // Trace de brûlé plaquée sur la surface : orientée selon la normale,
+      // légèrement décollée pour éviter le scintillement, taille selon l'arme.
+      var nrm = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
+      var sc = scorches[scorchCursor];
+      scorchCursor = (scorchCursor + 1) % scorches.length;
+      sc.mesh.position.copy(hit.point).addScaledVector(nrm, 0.02);
+      sc.mesh.lookAt(hit.point.clone().add(nrm));
+      sc.mesh.rotateZ(Math.random() * Math.PI * 2);
+      var scorchSize = (spec.impactSize || 0.55) * (0.8 + Math.random() * 0.4);
+      sc.mesh.scale.set(scorchSize, scorchSize, 1);
+      sc.mesh.material.opacity = 0.85;
+      sc.mesh.visible = true;
+      sc.life = 0;
     }
     // Recul visuel appuyé : l'arme est repoussée vers l'épaule et le canon
     // bascule vers le haut (amplitude par arme) avant de se résorber.
@@ -485,6 +517,14 @@ function createBlasters(engine, player) {
         im.life += delta;
         if (im.life >= 0.18) { im.sprite.visible = false; continue; }
         im.sprite.material.opacity = 0.9 * (1 - im.life / 0.18);
+      }
+      // Les traces de brûlé tiennent 6 s puis fondent sur leur dernière seconde.
+      for (var s = 0; s < scorches.length; s++) {
+        var sc2 = scorches[s];
+        if (!sc2.mesh.visible) continue;
+        sc2.life += delta;
+        if (sc2.life >= SCORCH_TTL) { sc2.mesh.visible = false; continue; }
+        sc2.mesh.material.opacity = 0.85 * Math.min(1, (SCORCH_TTL - sc2.life) / 1);
       }
     }
   };
@@ -1264,6 +1304,22 @@ function createSmokeTexture() {
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, 128, 128);
   }
+  return new THREE.CanvasTexture(canvas);
+}
+
+// Texture de trace de brûlé : cœur noir cerné de gris, bords diffus pour que
+// la trace se fonde dans la surface touchée.
+function createScorchTexture() {
+  var canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  var ctx = canvas.getContext('2d');
+  var grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 60);
+  grad.addColorStop(0, 'rgba(10,8,6,0.9)');
+  grad.addColorStop(0.45, 'rgba(20,16,12,0.65)');
+  grad.addColorStop(0.75, 'rgba(30,26,22,0.3)');
+  grad.addColorStop(1, 'rgba(30,26,22,0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
   return new THREE.CanvasTexture(canvas);
 }
 
