@@ -3878,6 +3878,9 @@ function createSpeederRide(engine, player) {
   var bank = 0;
   var prevE = false;
   var rideClock = 0;
+  // Speeders récemment démontés : descente en douceur vers la hauteur de
+  // stationnement au lieu de rester figés en sustentation.
+  var settling = [];
   // Sillage de poussière : réserve de sprites recyclés, émis au ras du sol
   // derrière le speeder quand il roule, comme les traînées des films.
   var smokeTexture = createSmokeTexture();
@@ -3921,6 +3924,17 @@ function createSpeederRide(engine, player) {
         aged.sprite.material.opacity = 0.4 * aged.strength * Math.sin(Math.min(1, k * 1.1) * Math.PI);
       }
       if (!riding) {
+        // Redescente des speeders démontés : rattrapage amorti vers la
+        // hauteur de pose (0.32 au-dessus du sol, comme au stationnement).
+        for (var st = settling.length - 1; st >= 0; st--) {
+          var settle = settling[st];
+          var sy = settle.vehicle.group.position.y;
+          settle.vehicle.group.position.y += (settle.targetY - sy) * Math.min(1, delta * 3);
+          if (Math.abs(settle.targetY - settle.vehicle.group.position.y) < 0.01) {
+            settle.vehicle.group.position.y = settle.targetY;
+            settling.splice(st, 1);
+          }
+        }
         if (!pressed) return;
         // Monte : speeder garé le plus proche dans le rayon de monte.
         var best = null;
@@ -3935,6 +3949,13 @@ function createSpeederRide(engine, player) {
         }
         if (!best) return;
         riding = best;
+        // Une remonte annule la redescente en cours du véhicule visé.
+        for (var sc = 0; sc < settling.length; sc++) {
+          if (settling[sc].vehicle === riding) {
+            settling.splice(sc, 1);
+            break;
+          }
+        }
         riding.collider.disabled = true;
         speed = 0;
         bank = 0;
@@ -3949,6 +3970,12 @@ function createSpeederRide(engine, player) {
         riding.collider.disabled = false;
         riding.collider.x = g.position.x;
         riding.collider.z = g.position.z;
+        // Le speeder se repose : redescente amortie vers sa hauteur de
+        // stationnement, gérée tant que le joueur est à pied.
+        settling.push({
+          vehicle: riding,
+          targetY: terrainHeight(g.position.x, g.position.z) + 0.32
+        });
         // Décalage latéral : à droite du fuseau, perpendiculaire à la marche.
         var offX = g.position.x + Math.cos(heading) * 1.7;
         var offZ = g.position.z - Math.sin(heading) * 1.7;
