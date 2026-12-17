@@ -173,14 +173,14 @@ new THREE.GLTFLoader().load('assets/star_wars_speeder_bike_lowpoly.glb', functio
 var BLASTER_SPECS = [
   {
     file: 'assets/fusil_mn_nevarro.glb', name: 'Fusil MN', key: 'Digit1',
-    scale: 0.85, viewPos: [0.3, -0.27, -0.5],
+    scale: 0.85, viewPos: [0.3, -0.27, -0.5], adsZ: -0.36, adsFov: 42,
     fireInterval: 1.2, auto: false, spread: 0.0015, kick: 0.014,
     boltColor: 0xff3830, boltRadius: 0.05, tracerLife: 0.14,
     soundFreq: 240, soundTime: 0.22
   },
   {
     file: 'assets/fusil_compact_nevarro.glb', name: 'Blaster compact', key: 'Digit2',
-    scale: 0.72, viewPos: [0.27, -0.25, -0.42],
+    scale: 0.72, viewPos: [0.27, -0.25, -0.42], adsZ: -0.3, adsFov: 50,
     fireInterval: 0.13, auto: true, spread: 0.02, kick: 0.005,
     boltColor: 0xffa040, boltRadius: 0.032, tracerLife: 0.08,
     soundFreq: 520, soundTime: 0.09
@@ -190,6 +190,8 @@ var BLASTER_SPECS = [
 // le tableau du monde est rempli dans createWorld (terrain, rochers, colonies).
 var blasterTemplates = [];
 var blasterHitTargets = [];
+// Échelle de sensibilité souris : réduite pendant la visée épaule (clic droit).
+var blasterLookScale = 1;
 // Normalise un GLB d'arme : échelle de jeu puis centre de la boîte englobante
 // ramené à l'origine du groupe — la bouche du canon se calcule alors à
 // -longueur/2 sur l'axe du regard.
@@ -208,6 +210,9 @@ function normalizeBlasterModel(raw, spec) {
     }
   });
   spec.halfLength = (box.max.z - box.min.z) * spec.scale / 2;
+  // Hauteur de la ligne de mire : le sommet du modèle est l'organe de visée
+  // (voyant), à aligner sur le centre de l'écran en visée épaule.
+  spec.sightHeight = (box.max.y - center.y) * spec.scale;
   return gun;
 }
 BLASTER_SPECS.forEach(function (spec, index) {
@@ -236,6 +241,9 @@ function createBlasters(engine, player) {
   var desired = -1;   // arme demandée par les touches
   var attached = -2;  // arme effectivement accrochée à la vue
   var triggerHeld = false;
+  var aimingHeld = false;
+  var adsT = 0;       // progression de la visée (0 hanche, 1 épaule)
+  var baseFov = engine.camera.fov;
   var prevTrigger = false;
   var cooldown = 0;
   var holderKick = 0;
@@ -253,9 +261,15 @@ function createBlasters(engine, player) {
   // encore verrouillée à ce moment.
   document.addEventListener('mousedown', function (e) {
     if (e.button === 0 && player.isLocked) triggerHeld = true;
+    if (e.button === 2 && player.isLocked) aimingHeld = true;
   });
   document.addEventListener('mouseup', function (e) {
     if (e.button === 0) triggerHeld = false;
+    if (e.button === 2) aimingHeld = false;
+  });
+  // Le clic droit vise : pas de menu contextuel pendant que la souris pilote.
+  document.addEventListener('contextmenu', function (e) {
+    if (player.isLocked) e.preventDefault();
   });
   // Son de tir synthétisé : oscillateur en chute de fréquence, grave et long
   // pour le MN, bref et aigu pour le compact.
@@ -311,9 +325,11 @@ function createBlasters(engine, player) {
   function fire(spec, gun) {
     var origin = engine.camera.position.clone();
     var dir = engine.camera.getWorldDirection(new THREE.Vector3());
-    dir.x += (Math.random() - 0.5) * spec.spread;
-    dir.y += (Math.random() - 0.5) * spec.spread;
-    dir.z += (Math.random() - 0.5) * spec.spread;
+    // Dispersion réduite en visée épaule : l'épaule stabilise le tir.
+    var spread = spec.spread * (1 - adsT * 0.75);
+    dir.x += (Math.random() - 0.5) * spread;
+    dir.y += (Math.random() - 0.5) * spread;
+    dir.z += (Math.random() - 0.5) * spread;
     dir.normalize();
     raycaster.set(origin, dir);
     var hits = raycaster.intersectObjects(blasterHitTargets, true);
@@ -347,7 +363,7 @@ function createBlasters(engine, player) {
       imp.life = 0;
     }
     holderKick = 0.05;
-    player.pitch += spec.kick;
+    player.pitch += spec.kick * (1 - adsT * 0.4);
     playShotSound(spec);
   }
   return {
@@ -363,15 +379,32 @@ function createBlasters(engine, player) {
         attached = desired;
         if (spec) showInfo(spec.name + ' en main — clic gauche : tir' + (spec.auto ? ' maintenu.' : '.'));
       }
+      // Visée épaule : le clic droit cale la mire au centre de l'écran (FOV
+      // resserré, balancement et dispersion réduits). Transition amortie.
+      var aiming = aimingHeld && !!gun;
+      adsT += ((aiming ? 1 : 0) - adsT) * Math.min(1, delta * 10);
+      blasterLookScale = 1 - adsT * 0.45;
+      var targetFov = baseFov;
+      if (spec) targetFov = baseFov + (spec.adsFov - baseFov) * adsT;
+      if (Math.abs(engine.camera.fov - targetFov) > 0.01) {
+        engine.camera.fov = targetFov;
+        engine.camera.updateProjectionMatrix();
+      }
       holder.visible = !!gun;
       if (gun) {
         // Porté en garde : léger balancement d'accompagnement, recul qui se
-        // résorbe vers la position de base.
+        // résorbe vers la position de base ; en visée le balancement s'annule
+        // et l'arme glisse vers l'axe du regard, mire au centre.
         holderKick *= Math.max(0, 1 - delta * 10);
+        var swayAmp = 1 - adsT * 0.85;
+        var hipX = spec.viewPos[0] + Math.sin(swayClock * 1.6) * 0.004 * swayAmp;
+        var hipY = spec.viewPos[1] + Math.sin(swayClock * 2.3) * 0.003 * swayAmp;
+        var hipZ = spec.viewPos[2] + holderKick;
+        var adsY = -spec.sightHeight + 0.01;
         holder.position.set(
-          spec.viewPos[0] + Math.sin(swayClock * 1.6) * 0.004,
-          spec.viewPos[1] + Math.sin(swayClock * 2.3) * 0.003,
-          spec.viewPos[2] + holderKick
+          hipX + (0 - hipX) * adsT,
+          hipY + (adsY - hipY) * adsT,
+          hipZ + (spec.adsZ - hipZ) * adsT
         );
       }
       // Tir : rafale tant que le clic est tenu (compact), coup par coup sinon.
@@ -479,7 +512,7 @@ var MASSIFS = [
   { x: -350, z: -520, radius: 330, height: 70, freq: 0.005, seed: 707.1 }
 ];
 
-var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — E : speeder — L : lampe — 1/2 : blasters — Échap : libérer la souris.';
+var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — E : speeder — L : lampe — 1/2 : blasters — clic droit : viser — Échap : libérer la souris.';
 var HINT_UNLOCKED = 'Cliquez sur la scène pour prendre le contrôle.';
 
 function showInfo(text, isError) {
@@ -4359,8 +4392,8 @@ function Player(camera, domElement, rockColliders) {
   });
   document.addEventListener('mousemove', function (e) {
     if (!self.isLocked) return;
-    self.yaw -= e.movementX * LOOK_SENSITIVITY;
-    self.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, self.pitch - e.movementY * LOOK_SENSITIVITY));
+    self.yaw -= e.movementX * LOOK_SENSITIVITY * blasterLookScale;
+    self.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, self.pitch - e.movementY * LOOK_SENSITIVITY * blasterLookScale));
     // Horodatage du dernier mouvement : utilisé par le recentrage du regard
     // à cheval sur le speeder (voir createSpeederRide).
     self.lastLookTime = performance.now();
