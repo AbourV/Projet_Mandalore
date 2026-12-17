@@ -188,9 +188,9 @@ var BLASTER_SPECS = [
     scale: 0.72, viewPos: [0.27, -0.25, -0.42], adsZ: -0.38, adsFov: 50,
     fireInterval: 0.13, auto: true, spread: 0.02, kick: 0.005,
     boltColor: 0xffa040, boltRadius: 0.032, tracerLife: 0.08,
-    // Recul plat de la SMG : poussée vers l'arrière, le canon ne bascule pas
-    // (la bascule ferait perdre la mire pendant la rafale).
-    gunKick: 0.07, kickRiseFactor: 0.15,
+    // Recul de la SMG : poussée vers l'arrière dominante, le canon bascule
+    // à peine (juste de quoi sentir le départ, sans perdre la mire).
+    gunKick: 0.07, kickRiseFactor: 0.45,
     soundFreq: 520, soundTime: 0.09
   }
 ];
