@@ -163,6 +163,231 @@ new THREE.GLTFLoader().load('assets/star_wars_speeder_bike_lowpoly.glb', functio
   // Échec de chargement : les speeders construits en pièces restent en place.
   speederModelWaiters.length = 0;
 });
+
+// ---------- Blasters ----------
+// Deux armes fournies en GLB, déjà orientées canon vers -Z (convention du
+// jeu) : le fusil MN est une arme de précision (coup unique lent et puissant),
+// le fusil compact tire en rafale. Le tir est un rayon instantané depuis la
+// caméra, matérialisé par un bolt lumineux, un éclat d'impact et un son
+// synthétisé (oscillateur, pas d'asset audio).
+var BLASTER_SPECS = [
+  {
+    file: 'assets/fusil_mn_nevarro.glb', name: 'Fusil MN', key: 'Digit1',
+    scale: 0.85, viewPos: [0.3, -0.27, -0.5],
+    fireInterval: 1.2, auto: false, spread: 0.0015, kick: 0.014,
+    boltColor: 0xff3830, boltRadius: 0.05, tracerLife: 0.14,
+    soundFreq: 240, soundTime: 0.22
+  },
+  {
+    file: 'assets/fusil_compact_nevarro.glb', name: 'Blaster compact', key: 'Digit2',
+    scale: 0.72, viewPos: [0.27, -0.25, -0.42],
+    fireInterval: 0.13, auto: true, spread: 0.02, kick: 0.005,
+    boltColor: 0xffa040, boltRadius: 0.032, tracerLife: 0.08,
+    soundFreq: 520, soundTime: 0.09
+  }
+];
+// Modèles normalisés (même index que BLASTER_SPECS) et surfaces rayonables :
+// le tableau du monde est rempli dans createWorld (terrain, rochers, colonies).
+var blasterTemplates = [];
+var blasterHitTargets = [];
+// Normalise un GLB d'arme : échelle de jeu puis centre de la boîte englobante
+// ramené à l'origine du groupe — la bouche du canon se calcule alors à
+// -longueur/2 sur l'axe du regard.
+function normalizeBlasterModel(raw, spec) {
+  raw.scale.set(spec.scale, spec.scale, spec.scale);
+  raw.updateMatrixWorld(true);
+  var box = new THREE.Box3().setFromObject(raw);
+  var center = box.getCenter(new THREE.Vector3());
+  var gun = new THREE.Group();
+  raw.position.set(-center.x, -center.y, -center.z);
+  gun.add(raw);
+  raw.traverse(function (node) {
+    if (node.isMesh) {
+      node.castShadow = true;
+      node.frustumCulled = false;
+    }
+  });
+  spec.halfLength = (box.max.z - box.min.z) * spec.scale / 2;
+  return gun;
+}
+BLASTER_SPECS.forEach(function (spec, index) {
+  new THREE.GLTFLoader().load(spec.file, function (gltf) {
+    blasterTemplates[index] = normalizeBlasterModel(gltf.scene, spec);
+  }, undefined, function () {
+    // Échec de chargement : l'arme reste simplement indisponible.
+  });
+});
+
+// Contrôleur des blasters : vue subjective accrochée à la caméra, sélection
+// par les touches 1/2 (represser la même rerange l'arme), tir au clic gauche —
+// coup par coup pour le MN, rafale maintenue pour le compact.
+function createBlasters(engine, player) {
+  var holder = new THREE.Group();
+  engine.camera.add(holder);
+  var raycaster = new THREE.Raycaster();
+  raycaster.far = 260;
+  var desired = -1;   // arme demandée par les touches
+  var attached = -2;  // arme effectivement accrochée à la vue
+  var triggerHeld = false;
+  var prevTrigger = false;
+  var cooldown = 0;
+  var holderKick = 0;
+  var swayClock = 0;
+  var audio = null;
+  // Sélection par touches numériques.
+  document.addEventListener('keydown', function (e) {
+    for (var i = 0; i < BLASTER_SPECS.length; i++) {
+      if (e.code === BLASTER_SPECS[i].key && !e.repeat) {
+        desired = (desired === i) ? -1 : i;
+      }
+    }
+  });
+  // Détente : le clic qui capture la souris ne tire pas, la souris n'est pas
+  // encore verrouillée à ce moment.
+  document.addEventListener('mousedown', function (e) {
+    if (e.button === 0 && player.isLocked) triggerHeld = true;
+  });
+  document.addEventListener('mouseup', function (e) {
+    if (e.button === 0) triggerHeld = false;
+  });
+  // Son de tir synthétisé : oscillateur en chute de fréquence, grave et long
+  // pour le MN, bref et aigu pour le compact.
+  function playShotSound(spec) {
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return;
+    if (!audio) audio = new Ctx();
+    if (audio.state === 'suspended') audio.resume();
+    var osc = audio.createOscillator();
+    var gain = audio.createGain();
+    var t = audio.currentTime;
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(spec.soundFreq, t);
+    osc.frequency.exponentialRampToValueAtTime(spec.soundFreq * 0.35, t + spec.soundTime);
+    gain.gain.setValueAtTime(0.12, t);
+    gain.gain.exponentialRampToValueAtTime(0.001, t + spec.soundTime);
+    osc.connect(gain);
+    gain.connect(audio.destination);
+    osc.start(t);
+    osc.stop(t + spec.soundTime);
+  }
+  // Réserve de bolts : boîtes fines additive, étirées du canon au point touché.
+  var tracers = [];
+  for (var i = 0; i < 14; i++) {
+    var tracerMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1, 1, 1),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false })
+    );
+    tracerMesh.visible = false;
+    engine.scene.add(tracerMesh);
+    tracers.push({ mesh: tracerMesh, life: 0, ttl: 1 });
+  }
+  var tracerCursor = 0;
+  // Réserve d'éclats d'impact : sprites additifs teintés comme le bolt.
+  var impactTexture = createSmokeTexture();
+  var impacts = [];
+  for (var j = 0; j < 8; j++) {
+    var impactSprite = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: impactTexture, color: 0xffffff, transparent: true, opacity: 0,
+      blending: THREE.AdditiveBlending, depthWrite: false
+    }));
+    impactSprite.visible = false;
+    engine.scene.add(impactSprite);
+    impacts.push({ sprite: impactSprite, life: 0 });
+  }
+  var impactCursor = 0;
+  // Départ du bolt : extrémité avant du modèle en main, recalée en monde.
+  function muzzleWorld(spec, gun) {
+    engine.camera.updateMatrixWorld(true);
+    return gun.localToWorld(new THREE.Vector3(0, 0, -spec.halfLength));
+  }
+  // Tir : rayon caméra → décor, bolt du canon au point touché, éclat, recul.
+  function fire(spec, gun) {
+    var origin = engine.camera.position.clone();
+    var dir = engine.camera.getWorldDirection(new THREE.Vector3());
+    dir.x += (Math.random() - 0.5) * spec.spread;
+    dir.y += (Math.random() - 0.5) * spec.spread;
+    dir.z += (Math.random() - 0.5) * spec.spread;
+    dir.normalize();
+    raycaster.set(origin, dir);
+    var hits = raycaster.intersectObjects(blasterHitTargets, true);
+    var end = origin.clone().addScaledVector(dir, 240);
+    if (hits.length) end.copy(hits[0].point);
+    var start = muzzleWorld(spec, gun);
+    var tracer = tracers[tracerCursor];
+    tracerCursor = (tracerCursor + 1) % tracers.length;
+    tracer.mesh.position.copy(start).add(end).multiplyScalar(0.5);
+    tracer.mesh.lookAt(end);
+    tracer.mesh.scale.set(spec.boltRadius, spec.boltRadius, start.distanceTo(end));
+    tracer.mesh.material.color.setHex(spec.boltColor);
+    tracer.mesh.material.opacity = 0.85;
+    tracer.mesh.visible = true;
+    tracer.life = 0;
+    tracer.ttl = spec.tracerLife;
+    if (hits.length) {
+      var imp = impacts[impactCursor];
+      impactCursor = (impactCursor + 1) % impacts.length;
+      imp.sprite.position.copy(end).addScaledVector(dir, -0.2);
+      imp.sprite.material.color.setHex(spec.boltColor);
+      imp.sprite.material.opacity = 0.9;
+      imp.sprite.scale.set(0.55, 0.55, 1);
+      imp.sprite.visible = true;
+      imp.life = 0;
+    }
+    holderKick = 0.05;
+    player.pitch += spec.kick;
+    playShotSound(spec);
+  }
+  return {
+    update: function (delta) {
+      cooldown = Math.max(0, cooldown - delta);
+      swayClock += delta;
+      // Accroche de l'arme demandée dès que son modèle est chargé.
+      var spec = desired >= 0 ? BLASTER_SPECS[desired] : null;
+      var gun = desired >= 0 ? blasterTemplates[desired] : null;
+      if (desired !== attached || (gun && holder.children[0] !== gun)) {
+        while (holder.children.length) holder.remove(holder.children[0]);
+        if (gun) holder.add(gun);
+        attached = desired;
+        if (spec) showInfo(spec.name + ' en main — clic gauche : tir' + (spec.auto ? ' maintenu.' : '.'));
+      }
+      holder.visible = !!gun;
+      if (gun) {
+        // Porté en garde : léger balancement d'accompagnement, recul qui se
+        // résorbe vers la position de base.
+        holderKick *= Math.max(0, 1 - delta * 10);
+        holder.position.set(
+          spec.viewPos[0] + Math.sin(swayClock * 1.6) * 0.004,
+          spec.viewPos[1] + Math.sin(swayClock * 2.3) * 0.003,
+          spec.viewPos[2] + holderKick
+        );
+      }
+      // Tir : rafale tant que le clic est tenu (compact), coup par coup sinon.
+      var wantFire = triggerHeld && player.isLocked && gun &&
+        holder.children.length > 0 && cooldown === 0 &&
+        (spec.auto || !prevTrigger);
+      if (wantFire) {
+        fire(spec, holder.children[0]);
+        cooldown = spec.fireInterval;
+      }
+      prevTrigger = triggerHeld;
+      // Extinction progressive des bolts et des éclats.
+      for (var t = 0; t < tracers.length; t++) {
+        var tr = tracers[t];
+        if (!tr.mesh.visible) continue;
+        tr.life += delta;
+        if (tr.life >= tr.ttl) { tr.mesh.visible = false; continue; }
+        tr.mesh.material.opacity = 0.85 * (1 - tr.life / tr.ttl);
+      }
+      for (var m = 0; m < impacts.length; m++) {
+        var im = impacts[m];
+        if (!im.sprite.visible) continue;
+        im.life += delta;
+        if (im.life >= 0.18) { im.sprite.visible = false; continue; }
+        im.sprite.material.opacity = 0.9 * (1 - im.life / 0.18);
+      }
+    }
+  };
+}
 // Points d'intérêt de la minimap : sites lointains signalés en bord de disque
 // par une flèche orientée, pour naviguer à la boussole au-delà du disque.
 var minimapPois = [];
@@ -241,7 +466,7 @@ var MASSIFS = [
   { x: -350, z: -520, radius: 330, height: 70, freq: 0.005, seed: 707.1 }
 ];
 
-var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — E : speeder — L : lampe — Échap : libérer la souris.';
+var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — E : speeder — L : lampe — 1/2 : blasters — Échap : libérer la souris.';
 var HINT_UNLOCKED = 'Cliquez sur la scène pour prendre le contrôle.';
 
 function showInfo(text, isError) {
@@ -3711,6 +3936,10 @@ function createWorld(scene, renderer) {
   // y pousse les colliders des caisses après coup, joueur et speeder lisant
   // tous deux ce même tableau vivant.
   var worldColliders = rocks.colliders.concat(fumaroles.colliders, oldColony.colliders, trenchColony.colliders);
+  // Surfaces rayonables des blasters : le terrain, le décor et les colonies
+  // servent de point d'impact aux bolts (les sprites ne sont pas des maillages,
+  // ils sont ignorés d'office par le raycast).
+  blasterHitTargets.push(terrain, rocks.group, fumaroles.group, oldColony.group, trenchColony.group);
   // Repères le long du chenal (miroirs de trenchPoint/trenchNormal de la
   // colonie) : les caisses sont ancrées au bord du lit, côté échoppes.
   function trenchCenterAt(t) {
@@ -3763,6 +3992,8 @@ function createWorld(scene, renderer) {
     });
     scene.add(crate);
     worldColliders.push({ x: spot.x, z: spot.z, r: spot.r });
+    // Les caisses sont aussi des cibles de tir pour les blasters.
+    blasterHitTargets.push(crate);
   }
   ['assets/caisse_ravitaillement_simple.glb', 'assets/caisse_cylindre_jaune.glb'].forEach(function (file) {
     glbLoader.load(file, function (gltf) {
@@ -4218,6 +4449,9 @@ try {
     // joueur dans la même frame — l'inverse laissait la caméra une frame
     // derrière le speeder, d'où un avançage saccadé.
     engine.updatables.unshift(createSpeederRide(engine, player));
+    // Blasters : enregistré après le joueur pour que la caméra soit à jour
+    // (position et rotation de la frame) au moment du rayon de tir.
+    engine.updatables.push(createBlasters(engine, player));
     // Lampe frontale : projecteur chaud activé avec L. Le projecteur et sa
     // cible sont posés dans la scène et pilotés explicitement chaque frame :
     // la cible est placée loin devant la caméra dans la direction exacte du
