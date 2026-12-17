@@ -119,6 +119,48 @@ var SPEEDER_MOUNT_DIST = 3.2;
 // Registre des speeders garés : rempli par les constructeurs de colonies,
 // lu par le contrôleur de conduite pour la monte et l'animation.
 var speederVehicles = [];
+// Modèle GLB du speeder : chargé une fois puis cloné pour chaque véhicule.
+// Tant qu'il n'est pas arrivé (ou en cas d'échec de chargement), les speeders
+// gardent l'habillage construit en pièces par buildSpeeder74Z.
+var speederModelTemplate = null;
+var speederModelWaiters = [];
+// Habille un speeder du modèle GLB dès qu'il est disponible : la copie est
+// glissée dans le groupe existant (déjà enregistré dans speederVehicles), en
+// remplaçant la version construite en pièces.
+function dressSpeederWithGlb(group) {
+  if (!speederModelTemplate) {
+    speederModelWaiters.push(group);
+    return;
+  }
+  while (group.children.length) group.remove(group.children[0]);
+  var model = speederModelTemplate.clone(true);
+  model.traverse(function (node) {
+    if (node.isMesh) {
+      node.castShadow = true;
+      node.receiveShadow = true;
+    }
+  });
+  group.add(model);
+}
+// Normalise le GLB (export Sketchfab Z-up, ~30 unités de long) : remise à plat
+// — l'avant du speeder, à +Y dans le fichier, doit pointer vers -Z comme le
+// reste du jeu — réduction à l'échelle du jeu, sol ramené à y=0 et axes centrés.
+new THREE.GLTFLoader().load('assets/star_wars_speeder_bike_lowpoly.glb', function (gltf) {
+  var raw = gltf.scene;
+  raw.rotation.x = -Math.PI / 2;
+  raw.scale.set(0.165, 0.165, 0.165);
+  raw.updateMatrixWorld(true);
+  var box = new THREE.Box3().setFromObject(raw);
+  var center = box.getCenter(new THREE.Vector3());
+  var holder = new THREE.Group();
+  raw.position.set(-center.x, -box.min.y, -center.z);
+  holder.add(raw);
+  speederModelTemplate = holder;
+  while (speederModelWaiters.length) dressSpeederWithGlb(speederModelWaiters.pop());
+}, undefined, function () {
+  // Échec de chargement : les speeders construits en pièces restent en place.
+  speederModelWaiters.length = 0;
+});
 // Points d'intérêt de la minimap : sites lointains signalés en bord de disque
 // par une flèche orientée, pour naviguer à la boussole au-delà du disque.
 var minimapPois = [];
@@ -1958,6 +2000,8 @@ function createColony() {
   // teintes sable de référence, posé légèrement de biais sur le pad.
   function addSpeeder(x, z, rot) {
     var speeder = buildSpeeder74Z(0x9c7a45, 0x6b4f2c);
+    // Habillage GLB : remplace les pièces par le modèle fourni dès chargé.
+    dressSpeederWithGlb(speeder);
     speeder.position.set(x, groundY + 0.32, z);
     speeder.rotation.y = rot;
     group.add(speeder);
@@ -3281,6 +3325,8 @@ function createTrenchColony() {
   // son socle (surélévation passée en lift) ou directement sur le terrain.
   function addParkedSpeeder(x, z, rot, lift) {
     var speeder = buildSpeeder74Z(0x9c7a45, 0x6b4f2c);
+    // Habillage GLB : remplace les pièces par le modèle fourni dès chargé.
+    dressSpeederWithGlb(speeder);
     speeder.position.set(x, terrainHeight(x, z) + (lift || 0), z);
     speeder.rotation.y = rot;
     group.add(speeder);
