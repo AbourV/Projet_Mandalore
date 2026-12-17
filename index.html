@@ -180,6 +180,7 @@ var BLASTER_SPECS = [
     adsYTrim: -0.06,
     fireInterval: 1.2, auto: false, spread: 0.0015, kick: 0.014,
     boltColor: 0xff3830, boltRadius: 0.05, tracerLife: 0.14,
+    gunKick: 0.11,
     soundFreq: 240, soundTime: 0.22
   },
   {
@@ -187,6 +188,7 @@ var BLASTER_SPECS = [
     scale: 0.72, viewPos: [0.27, -0.25, -0.42], adsZ: -0.38, adsFov: 50,
     fireInterval: 0.13, auto: true, spread: 0.02, kick: 0.005,
     boltColor: 0xffa040, boltRadius: 0.032, tracerLife: 0.08,
+    gunKick: 0.05,
     soundFreq: 520, soundTime: 0.09
   }
 ];
@@ -287,6 +289,7 @@ function createBlasters(engine, player) {
   var prevTrigger = false;
   var cooldown = 0;
   var holderKick = 0;
+  var kickRise = 0;    // bascule du canon vers le haut pendant le recul
   var swayClock = 0;
   var audio = null;
   // Sélection par touches numériques.
@@ -402,8 +405,12 @@ function createBlasters(engine, player) {
       imp.sprite.visible = true;
       imp.life = 0;
     }
-    holderKick = 0.05;
-    player.pitch += spec.kick * (1 - adsT * 0.4);
+    // Recul visuel appuyé : l'arme est repoussée vers l'épaule et le canon
+    // bascule vers le haut avant de se résorber.
+    holderKick = spec.gunKick || 0.05;
+    kickRise = (spec.gunKick || 0.05) * 1.3;
+    // Kick caméra identique en visée et à la hanche : l'épaule ne fige pas l'arme.
+    player.pitch += spec.kick;
     playShotSound(spec);
   }
   return {
@@ -436,6 +443,8 @@ function createBlasters(engine, player) {
         // résorbe vers la position de base ; en visée le balancement s'annule
         // et l'arme glisse vers l'axe du regard, mire au centre.
         holderKick *= Math.max(0, 1 - delta * 10);
+        kickRise *= Math.max(0, 1 - delta * 8);
+        holder.rotation.x = kickRise;
         var swayAmp = 1 - adsT * 0.85;
         var hipX = spec.viewPos[0] + Math.sin(swayClock * 1.6) * 0.004 * swayAmp;
         var hipY = spec.viewPos[1] + Math.sin(swayClock * 2.3) * 0.003 * swayAmp;
