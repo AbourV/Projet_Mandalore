@@ -173,14 +173,14 @@ new THREE.GLTFLoader().load('assets/star_wars_speeder_bike_lowpoly.glb', functio
 var BLASTER_SPECS = [
   {
     file: 'assets/fusil_mn_nevarro.glb', name: 'Fusil MN', key: 'Digit1',
-    scale: 0.85, viewPos: [0.3, -0.27, -0.5], adsZ: -0.36, adsFov: 42,
+    scale: 0.85, viewPos: [0.3, -0.27, -0.5], adsZ: -0.5, adsFov: 42,
     fireInterval: 1.2, auto: false, spread: 0.0015, kick: 0.014,
     boltColor: 0xff3830, boltRadius: 0.05, tracerLife: 0.14,
     soundFreq: 240, soundTime: 0.22
   },
   {
     file: 'assets/fusil_compact_nevarro.glb', name: 'Blaster compact', key: 'Digit2',
-    scale: 0.72, viewPos: [0.27, -0.25, -0.42], adsZ: -0.3, adsFov: 50,
+    scale: 0.72, viewPos: [0.27, -0.25, -0.42], adsZ: -0.38, adsFov: 50,
     fireInterval: 0.13, auto: true, spread: 0.02, kick: 0.005,
     boltColor: 0xffa040, boltRadius: 0.032, tracerLife: 0.08,
     soundFreq: 520, soundTime: 0.09
@@ -209,10 +209,11 @@ function normalizeBlasterModel(raw, spec) {
       node.frustumCulled = false;
     }
   });
-  spec.halfLength = (box.max.z - box.min.z) * spec.scale / 2;
+  spec.halfLength = (box.max.z - box.min.z) / 2;
   // Hauteur de la ligne de mire : le sommet du modèle est l'organe de visée
-  // (voyant), à aligner sur le centre de l'écran en visée épaule.
-  spec.sightHeight = (box.max.y - center.y) * spec.scale;
+  // (voyant), à aligner sur le centre de l'écran en visée épaule. La boîte est
+  // déjà mesurée sur le modèle réduit : pas de nouvelle mise à l'échelle ici.
+  spec.sightHeight = box.max.y - center.y;
   return gun;
 }
 BLASTER_SPECS.forEach(function (spec, index) {
