@@ -450,14 +450,16 @@ function createBlasters(engine, player) {
         var swayAmp = 1 - adsT * 0.85;
         var hipX = spec.viewPos[0] + Math.sin(swayClock * 1.6) * 0.004 * swayAmp;
         var hipY = spec.viewPos[1] + Math.sin(swayClock * 2.3) * 0.003 * swayAmp;
-        var hipZ = spec.viewPos[2] + holderKick;
+        var hipZ = spec.viewPos[2];
         // Ligne de mire centrée, corrigée d'un trim par arme (arme trop haute
         // quand un élément du récepteur masque le voyant).
         var adsY = -spec.sightHeight + spec.sightOffset + (spec.adsYTrim || 0);
+        // Le recul vers l'arrière s'ajoute APRÈS l'interpolation de visée :
+        // ajouté avant, il serait écrasé par la position de visée (adsT = 1).
         holder.position.set(
           hipX + (0 - hipX) * adsT,
           hipY + (adsY - hipY) * adsT,
-          hipZ + (spec.adsZ - hipZ) * adsT
+          hipZ + (spec.adsZ - hipZ) * adsT + holderKick
         );
       }
       // Tir : rafale tant que le clic est tenu (compact), coup par coup sinon.
