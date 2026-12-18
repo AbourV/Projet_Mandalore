@@ -268,6 +268,224 @@ BLASTER_SPECS.forEach(function (spec, index) {
   });
 });
 
+// Corps animé du joueur : trooper K9 skinné (rig ValveBiped) posé à la place
+// du joueur, animé par retargeting à la volée du clip de marche Mixamo —
+// chaque os recevant la rotation monde de son os source, corrigée par les
+// quaternions de repos des deux rigs. En vue subjective la tête est réduite
+// à néant pour ne pas masquer la caméra, et le corps se fige en pose repos
+// (bras le long du corps) quand le joueur s'arrête.
+function createCharacter(engine, player) {
+  var BODY_SCALE = 1.3;   // le K9 mesure ~1,4 m ; l'œil du joueur est à 1,7 m
+  var CLIP_SPEED = 1.28;  // vitesse d'avancée naturelle du clip de marche (m/s)
+  // Correspondance os source (Mixamo) -> os cible (ValveBiped), du bassin vers
+  // les extrémités : l'ordre garantit que chaque parent est traité avant ses
+  // enfants lors du retargeting.
+  var MAP = [
+    ['mixamorigHips', 'ValveBipedBip01_Pelvis_04'],
+    ['mixamorigSpine', 'ValveBipedBip01_Spine_055'],
+    ['mixamorigSpine1', 'ValveBipedBip01_Spine1_056'],
+    ['mixamorigSpine2', 'ValveBipedBip01_Spine2_057'],
+    ['mixamorigNeck', 'ValveBipedBip01_Neck1_059'],
+    ['mixamorigHead', 'ValveBipedBip01_Head1_060'],
+    ['mixamorigLeftShoulder', 'ValveBipedBip01_L_Clavicle_0125'],
+    ['mixamorigLeftArm', 'ValveBipedBip01_L_UpperArm_0126'],
+    ['mixamorigLeftForeArm', 'ValveBipedBip01_L_Forearm_0132'],
+    ['mixamorigLeftHand', 'ValveBipedBip01_L_Hand_0139'],
+    ['mixamorigRightShoulder', 'ValveBipedBip01_R_Clavicle_064'],
+    ['mixamorigRightArm', 'ValveBipedBip01_R_UpperArm_065'],
+    ['mixamorigRightForeArm', 'ValveBipedBip01_R_Forearm_071'],
+    ['mixamorigRightHand', 'ValveBipedBip01_R_Hand_078'],
+    ['mixamorigLeftUpLeg', 'ValveBipedBip01_L_Thigh_05'],
+    ['mixamorigLeftLeg', 'ValveBipedBip01_L_Calf_06'],
+    ['mixamorigLeftFoot', 'ValveBipedBip01_L_Foot_07'],
+    ['mixamorigLeftToeBase', 'ValveBipedBip01_L_Toe0_08'],
+    ['mixamorigRightUpLeg', 'ValveBipedBip01_R_Thigh_030'],
+    ['mixamorigRightLeg', 'ValveBipedBip01_R_Calf_031'],
+    ['mixamorigRightFoot', 'ValveBipedBip01_R_Foot_032'],
+    ['mixamorigRightToeBase', 'ValveBipedBip01_R_Toe0_033'],
+  ];
+  var body = new THREE.Group();
+  // Le modèle regarde +Z au repos alors que le joueur regarde -Z à yaw nul.
+  body.rotation.y = Math.PI;
+  engine.scene.add(body);
+
+  var model = null;        // scène K9 chargée (accrochée au groupe, à l'échelle)
+  var srcRoot = null;      // racine du squelette source (clip de marche, hors scène)
+  var walkRoot = null;
+  var mixer = null;
+  var pairs = null;        // appariement source/cible + quaternions de repos
+  var rsInv = null;        // repos source monde, inversés (constants)
+  var rt = null;           // repos cible monde, exprimés au repère du corps
+  var sAnim = 1;           // échelle des déplacements de hanches (proportions K9)
+  var pelvisRestLocal = null; // position de repos du bassin (pose immobile)
+  var idleLocals = null;   // pose immobile : quaternions locaux par os apparié
+  var prevX = null, prevZ = null;
+  var moveBlend = 0;       // 0 = immobile, 1 = marche (fondu entre les deux poses)
+
+  // Retrouve un objet par nom exact dans une hiérarchie.
+  function findBone(root, name) {
+    var found = null;
+    root.traverse(function (o) { if (!found && o.name === name) found = o; });
+    return found;
+  }
+
+  // Construit l'appariement des deux squelettes et les repères de repos :
+  // quaternions monde de chaque os avant toute animation, échelle des
+  // déplacements de hanches, et matrice constante vers l'espace du bassin.
+  // Appelé à la première frame après chargement des deux GLB, le mixer étant
+  // encore vierge : les deux rigs sont alors exactement à leur repos.
+  function buildPairs() {
+    var g0 = body.getWorldQuaternion(new THREE.Quaternion());
+    pairs = [];
+    for (var i = 0; i < MAP.length; i++) {
+      var s = findBone(srcRoot, MAP[i][0]);
+      var t = findBone(model, MAP[i][1]);
+      if (!s || !t) continue;
+      pairs.push({ s: s, t: t });
+    }
+    rsInv = [];
+    rt = [];
+    for (var j = 0; j < pairs.length; j++) {
+      var qs = pairs[j].s.getWorldQuaternion(new THREE.Quaternion());
+      // Le corps est déjà tourné (yaw initial) : les repères cibles sont
+      // ramenés au repère local du groupe pour rester valables en mouvement.
+      var qt = pairs[j].t.getWorldQuaternion(new THREE.Quaternion()).premultiply(g0.clone().invert());
+      rsInv.push(qs.clone().invert());
+      rt.push(qt);
+    }
+    // Échelle d'animation : rapport des hauteurs de bassin au repos, mesurée
+    // en unités du modèle (l'échelle d'affichage du corps reste à part).
+    var srcHips = pairs[0].s.getWorldPosition(new THREE.Vector3());
+    var modelInv = new THREE.Matrix4().copy(model.matrixWorld).invert();
+    var tgtHips = pairs[0].t.getWorldPosition(new THREE.Vector3()).applyMatrix4(modelInv);
+    sAnim = Math.abs(tgtHips.y) / Math.abs(srcHips.y);
+    // Position locale du bassin : la chaîne au-dessus de lui est figée, la
+    // mat constante modèle -> espace local du bassin se calcule une fois pour
+    // toutes au repos (elle ne dépend que de transformations locales fixes).
+    var rootJoint = pairs[0].t.parent;
+    var modelToPelvis = new THREE.Matrix4().copy(rootJoint.matrixWorld).invert()
+      .multiply(new THREE.Matrix4().copy(model.matrixWorld));
+    // Vérification : le bassin au repos doit se retrouver à sa position locale.
+    pelvisRestLocal = pairs[0].t.position.clone();
+    var checkRest = new THREE.Vector3(0, tgtHips.y, 0).applyMatrix4(modelToPelvis);
+    if (checkRest.distanceTo(pelvisRestLocal) > 0.01) {
+      modelToPelvis = null; // repère inattendu : on ne touchera pas au bassin
+    }
+    // Pose immobile : tout le corps au repos, sauf les bras ramenés le long
+    // du corps (les deux rigs reposent en T, bras tendus à l'horizontale).
+    idleLocals = [];
+    var idleWorlds = [];
+    var ARM_BONES = {
+      'ValveBipedBip01_L_UpperArm_0126': new THREE.Vector3(0.14, -0.99, 0.05),
+      'ValveBipedBip01_L_Forearm_0132': new THREE.Vector3(0.1, -0.9, 0.28),
+      'ValveBipedBip01_R_UpperArm_065': new THREE.Vector3(-0.14, -0.99, 0.05),
+      'ValveBipedBip01_R_Forearm_071': new THREE.Vector3(-0.1, -0.9, 0.28),
+    };
+    for (var k = 0; k < pairs.length; k++) {
+      var pr = pairs[k];
+      var w = rt[k].clone();
+      // Bras : rotation du repos qui rabat l'os vers la direction visée.
+      if (ARM_BONES[pr.t.name]) {
+        var child = pr.t.children.length ? pr.t.children[0] : null;
+        if (child) {
+          var a = pr.t.getWorldPosition(new THREE.Vector3());
+          var b = child.getWorldPosition(new THREE.Vector3());
+          var restDir = b.sub(a).normalize().premultiply(g0.clone().invert());
+          var fix = new THREE.Quaternion().setFromUnitVectors(restDir, ARM_BONES[pr.t.name].clone().normalize());
+          w = fix.multiply(rt[k].clone());
+        }
+      }
+      idleWorlds.push(w);
+      // Conversion en local par la pose immobile du parent (déjà calculée :
+      // parcours du haut vers le bas), ou par son repos si non apparié.
+      var parentW = idleWorlds[MAP.map(function (m) { return m[1]; }).indexOf(pr.t.parent.name)];
+      if (!parentW) {
+        parentW = pr.t.parent.getWorldQuaternion(new THREE.Quaternion()).premultiply(g0.clone().invert());
+      }
+      idleLocals.push(parentW.clone().invert().multiply(w));
+    }
+    // Tête invisible : en vue subjective la caméra est dedans, et le casque
+    // masquerait tout l'écran. Les os de tête à l'échelle ~0 effondrent les
+    // vertex du casque qui leur sont liés.
+    var head = findBone(model, 'ValveBipedBip01_Head1_060');
+    if (head) head.scale.setScalar(0.0001);
+    // Ombres portées comme les autres objets du décor.
+    model.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
+  }
+
+  // Charge le corps et le clip de marche ; l'animation démarre quand les
+  // deux sont prêts (appariement à la première frame d'update).
+  var loader = new THREE.GLTFLoader();
+  loader.load('assets/k9_trooper.glb', function (gltf) {
+    model = gltf.scene;
+    model.scale.setScalar(BODY_SCALE);
+    body.add(model);
+  });
+  loader.load('assets/mixamo_walk.glb', function (gltf) {
+    srcRoot = gltf.animations && gltf.animations.length ? gltf.scene : null;
+    if (!srcRoot) return;
+    walkRoot = srcRoot;
+    mixer = new THREE.AnimationMixer(srcRoot);
+    mixer.clipAction(gltf.animations[0]).play();
+  });
+
+  // Boucle d'animation : suit le joueur, joue le clip source puis transfère
+  // les rotations vers le rig K9, avec fondu vers la pose immobile à l'arrêt.
+  engine.add({
+    update: function (delta) {
+      if (!model || !srcRoot) return;
+      if (!pairs) buildPairs();
+      // Vitesse horizontale réelle du joueur : détecte la marche et dose la
+      // vitesse du clip ; au-delà du sprint (véhicule), le corps est masqué.
+      var speed = 0;
+      if (prevX !== null) {
+        speed = Math.hypot(player.position.x - prevX, player.position.z - prevZ) / Math.max(delta, 0.0001);
+      }
+      prevX = player.position.x;
+      prevZ = player.position.z;
+      body.visible = speed < 12;
+      body.position.set(player.position.x, player.position.y - EYE_HEIGHT, player.position.z);
+      body.rotation.y = player.yaw + Math.PI;
+      body.updateMatrixWorld(true);
+      moveBlend += ((speed > 0.5 ? 1 : 0) - moveBlend) * Math.min(1, delta * 7);
+      // Lecture du clip source : accéléré si le joueur va plus vite que la
+      // démarche naturelle, pour limiter le glissement des pieds.
+      mixer.timeScale = Math.min(2.2, Math.max(1, speed / CLIP_SPEED));
+      mixer.update(delta);
+      walkRoot.updateMatrixWorld(true);
+      // Le repère du corps tourne avec le joueur : on le retire des rotations
+      // monde pour que les os restent posés relativement au corps.
+      var gInv = body.getWorldQuaternion(new THREE.Quaternion()).invert();
+      var qSrc = new THREE.Quaternion();
+      var qParent = new THREE.Quaternion();
+      var vHips = new THREE.Vector3();
+      for (var i = 0; i < pairs.length; i++) {
+        var pr = pairs[i];
+        // Rotation monde voulue dans le repère du corps : rotation monde de
+        // l'os source, corrigée de l'écart de repos entre les deux rigs.
+        var wTarget = qSrc.copy(pr.s.getWorldQuaternion(new THREE.Quaternion()))
+          .multiply(rsInv[i]).multiply(rt[i]);
+        // Conversion en rotation locale : parent courant (déjà retargeté,
+        // ancêtres à jour) ramené au repère du corps.
+        var qLocal = qParent.copy(pr.t.parent.getWorldQuaternion(new THREE.Quaternion()))
+          .premultiply(gInv).invert().multiply(wTarget);
+        if (moveBlend < 1) qLocal.slerp(idleLocals[i], 1 - moveBlend);
+        pr.t.quaternion.copy(qLocal);
+        if (i === 0 && modelToPelvis) {
+          // Bassin : hauteur des hanches source ramenée aux proportions K9,
+          // sans l'avancée du clip (le déplacement vient du joueur) ; fondu
+          // complet vers la pose de repos à l'arrêt.
+          var hipsY = pr.s.getWorldPosition(vHips).y * sAnim;
+          var local = new THREE.Vector3(0, hipsY, 0).applyMatrix4(modelToPelvis);
+          if (moveBlend < 1) local.lerp(pelvisRestLocal, 1 - moveBlend);
+          pr.t.position.copy(local);
+        }
+      }
+    }
+  });
+  return body;
+}
+
 // Contrôleur des blasters : vue subjective accrochée à la caméra, sélection
 // par les touches 1/2 (represser la même rerange l'arme), tir au clic gauche —
 // coup par coup pour le MN, rafale maintenue pour le compact.
@@ -4609,6 +4827,9 @@ try {
     // Blasters : enregistré après le joueur pour que la caméra soit à jour
     // (position et rotation de la frame) au moment du rayon de tir.
     engine.updatables.push(createBlasters(engine, player));
+    // Corps animé du joueur : suit la position/yaw du joueur déjà mis à jour
+    // cette frame, et pose ses pieds au niveau du sol sous les yeux.
+    engine.updatables.push(createCharacter(engine, player));
     // Lampe frontale : projecteur chaud activé avec L. Le projecteur et sa
     // cible sont posés dans la scène et pilotés explicitement chaque frame :
     // la cible est placée loin devant la caméra dans la direction exacte du
