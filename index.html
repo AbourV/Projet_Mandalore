@@ -441,13 +441,9 @@ function createCharacter(engine, player) {
 
   // Boucle d'animation : suit le joueur, joue le clip source puis transfère
   // les rotations vers le rig K9, avec fondu vers la pose immobile à l'arrêt.
-  engine.add({
+  return {
     update: function (delta) {
       if (!model || !srcRoot) return;
-      if (!pairs) buildPairs();
-      // La tête suit la vue : cachée quand la caméra est dedans, visible
-      // de l'extérieur.
-      if (headBone) headBone.scale.setScalar(engine.camera.thirdPerson ? 1 : 0.0001);
       // Vitesse horizontale réelle du joueur : détecte la marche et dose la
       // vitesse du clip ; au-delà du sprint (véhicule), le corps est masqué.
       var speed = 0;
@@ -459,7 +455,13 @@ function createCharacter(engine, player) {
       body.visible = speed < 12;
       body.position.set(player.position.x, player.position.y - EYE_HEIGHT, player.position.z);
       body.rotation.y = player.yaw + Math.PI;
+      // Matrices à jour avant l'appariement : il lit les poses de repos
+      // monde des deux squelettes à sa première exécution.
       body.updateMatrixWorld(true);
+      if (!pairs) buildPairs();
+      // La tête suit la vue : cachée quand la caméra est dedans, visible
+      // de l'extérieur.
+      if (headBone) headBone.scale.setScalar(engine.camera.thirdPerson ? 1 : 0.0001);
       moveBlend += ((speed > 0.5 ? 1 : 0) - moveBlend) * Math.min(1, delta * 7);
       // Lecture du clip source : accéléré si le joueur va plus vite que la
       // démarche naturelle, pour limiter le glissement des pieds.
@@ -495,8 +497,7 @@ function createCharacter(engine, player) {
         }
       }
     }
-  });
-  return body;
+  };
 }
 
 // Contrôleur des blasters : vue subjective accrochée à la caméra, sélection
