@@ -391,7 +391,7 @@ function createCharacter(engine, player) {
         if (child) {
           var a = pr.t.getWorldPosition(new THREE.Vector3());
           var b = child.getWorldPosition(new THREE.Vector3());
-          var restDir = b.sub(a).normalize().premultiply(g0.clone().invert());
+          var restDir = b.sub(a).normalize().applyQuaternion(g0.clone().invert());
           var fix = new THREE.Quaternion().setFromUnitVectors(restDir, ARM_BONES[pr.t.name].clone().normalize());
           w = fix.multiply(rt[k].clone());
         }
@@ -1113,9 +1113,22 @@ function Engine(container) {
 Engine.prototype.add = function (updatable) { this.updatables.push(updatable); };
 Engine.prototype.start = function () {
   var self = this;
+  var lastError = null;
   this.renderer.setAnimationLoop(function () {
     var delta = self.clock.getDelta();
-    for (var i = 0; i < self.updatables.length; i++) self.updatables[i].update(delta);
+    // Une exception dans un updatable ne doit pas tuer la boucle de rendu :
+    // le jeu reste vivant et l'erreur s'affiche une fois pour le diagnostic.
+    for (var i = 0; i < self.updatables.length; i++) {
+      try {
+        self.updatables[i].update(delta);
+      } catch (e) {
+        if (e.message !== lastError) {
+          lastError = e.message;
+          showInfo('Erreur : ' + e.message);
+          console.error(e);
+        }
+      }
+    }
     self.renderer.render(self.scene, self.camera);
   });
 };
