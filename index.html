@@ -319,6 +319,7 @@ function createCharacter(engine, player) {
   var sAnim = 1;           // échelle des déplacements de hanches (proportions K9)
   var pelvisRestLocal = null; // position de repos du bassin (pose immobile)
   var idleLocals = null;   // pose immobile : quaternions locaux par os apparié
+  var headBone = null;     // os de la tête (masqué en vue subjective)
   var prevX = null, prevZ = null;
   var moveBlend = 0;       // 0 = immobile, 1 = marche (fondu entre les deux poses)
 
@@ -404,11 +405,11 @@ function createCharacter(engine, player) {
       }
       idleLocals.push(parentW.clone().invert().multiply(w));
     }
-    // Tête invisible : en vue subjective la caméra est dedans, et le casque
+    // Tête invisible en vue subjective : la caméra est dedans et le casque
     // masquerait tout l'écran. Les os de tête à l'échelle ~0 effondrent les
-    // vertex du casque qui leur sont liés.
-    var head = findBone(model, 'ValveBipedBip01_Head1_060');
-    if (head) head.scale.setScalar(0.0001);
+    // vertex du casque qui leur sont liés ; réaffichée en troisième personne.
+    headBone = findBone(model, 'ValveBipedBip01_Head1_060');
+    if (headBone) headBone.scale.setScalar(0.0001);
     // Ombres portées comme les autres objets du décor.
     model.traverse(function (o) { if (o.isMesh) o.castShadow = true; });
   }
@@ -429,12 +430,24 @@ function createCharacter(engine, player) {
     mixer.clipAction(gltf.animations[0]).play();
   });
 
+  // Bascule de vue première/troisième personne sur F5 (le navigateur ne
+  // doit pas rafraîchir la page : preventDefault systématique).
+  document.addEventListener('keydown', function (e) {
+    if (e.code !== 'F5') return;
+    e.preventDefault();
+    engine.camera.thirdPerson = !engine.camera.thirdPerson;
+    showInfo(engine.camera.thirdPerson ? 'Vue : troisième personne (F5).' : 'Vue : première personne (F5).');
+  });
+
   // Boucle d'animation : suit le joueur, joue le clip source puis transfère
   // les rotations vers le rig K9, avec fondu vers la pose immobile à l'arrêt.
   engine.add({
     update: function (delta) {
       if (!model || !srcRoot) return;
       if (!pairs) buildPairs();
+      // La tête suit la vue : cachée quand la caméra est dedans, visible
+      // de l'extérieur.
+      if (headBone) headBone.scale.setScalar(engine.camera.thirdPerson ? 1 : 0.0001);
       // Vitesse horizontale réelle du joueur : détecte la marche et dose la
       // vitesse du clip ; au-delà du sprint (véhicule), le corps est masqué.
       var speed = 0;
@@ -689,7 +702,9 @@ function createBlasters(engine, player) {
         engine.camera.fov = targetFov;
         engine.camera.updateProjectionMatrix();
       }
-      holder.visible = !!gun;
+      // En troisième personne l'arme accrochée à la caméra flotterait au
+      // milieu de l'écran : elle disparaît avec la vue subjective.
+      holder.visible = !!gun && !engine.camera.thirdPerson;
       if (gun) {
         // Porté en garde : léger balancement d'accompagnement, recul qui se
         // résorbe vers la position de base ; en visée le balancement s'annule
@@ -4779,7 +4794,18 @@ Player.prototype.update = function (delta) {
   }
   var targetY = terrainHeight(this.position.x, this.position.z) + EYE_HEIGHT;
   this.position.y += (targetY - this.position.y) * Math.min(1, delta * 10);
-  this.camera.position.copy(this.position);
+  if (this.camera.thirdPerson) {
+    // Vue troisième personne : caméra dans le dos (le regard avance vers
+    // -sin/-cos yaw, donc reculer = +sin/+cos), légèrement surélevée pour
+    // voir le personnage en pied ; même orientation pilotée par la souris.
+    this.camera.position.set(
+      this.position.x + Math.sin(this.yaw) * 3.2,
+      this.position.y + 0.55,
+      this.position.z + Math.cos(this.yaw) * 3.2
+    );
+  } else {
+    this.camera.position.copy(this.position);
+  }
   this.camera.rotation.set(this.pitch, this.yaw, 0);
   // Barre d'endurance : largeur et couleur (rouge léger quand épuisé)
   // mises à jour seulement quand la valeur visible change réellement.
