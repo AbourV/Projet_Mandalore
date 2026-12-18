@@ -318,6 +318,7 @@ function createCharacter(engine, player) {
   var rt = null;           // repos cible monde, exprimés au repère du corps
   var sAnim = 1;           // échelle des déplacements de hanches (proportions K9)
   var pelvisRestLocal = null; // position de repos du bassin (pose immobile)
+  var modelToPelvis = null;   // matrice constante modèle -> espace du bassin
   var idleLocals = null;   // pose immobile : quaternions locaux par os apparié
   var headBone = null;     // os de la tête (masqué en vue subjective)
   var prevX = null, prevZ = null;
@@ -364,7 +365,7 @@ function createCharacter(engine, player) {
     // mat constante modèle -> espace local du bassin se calcule une fois pour
     // toutes au repos (elle ne dépend que de transformations locales fixes).
     var rootJoint = pairs[0].t.parent;
-    var modelToPelvis = new THREE.Matrix4().copy(rootJoint.matrixWorld).invert()
+    modelToPelvis = new THREE.Matrix4().copy(rootJoint.matrixWorld).invert()
       .multiply(new THREE.Matrix4().copy(model.matrixWorld));
     // Vérification : le bassin au repos doit se retrouver à sa position locale.
     pelvisRestLocal = pairs[0].t.position.clone();
