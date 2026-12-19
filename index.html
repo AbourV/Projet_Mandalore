@@ -86,9 +86,11 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script>
-var EYE_HEIGHT = 1.7;
-var WALK_SPEED = 6;
-var SPRINT_SPEED = 9;
+// Hauteur des yeux du joueur : calée sur la taille du corps animé
+// (~2,2 m après mise à l'échelle), à ~91 % de sa hauteur comme un humain.
+var EYE_HEIGHT = 2.04;
+var WALK_SPEED = 4;
+var SPRINT_SPEED = 6;
 // Endurance de sprint : barre vidée en 4 s de sprint, rechargée en 7 s.
 var STAMINA_DRAIN_TIME = 4;
 var STAMINA_REGEN_TIME = 7;
@@ -268,153 +270,108 @@ BLASTER_SPECS.forEach(function (spec, index) {
   });
 });
 
-// Corps animé du joueur : trooper K9 skinné (rig ValveBiped) posé à la place
-// du joueur, animé par retargeting à la volée du clip de marche Mixamo —
-// chaque os recevant la rotation monde de son os source, corrigée par les
-// quaternions de repos des deux rigs. En vue subjective la tête est réduite
-// à néant pour ne pas masquer la caméra, et le corps se fige en pose repos
-// (bras le long du corps) quand le joueur s'arrête.
+// Corps animé du joueur : trooper K9 skinné (rig Mixamo) posé à la place du
+// joueur, animé par les clips du pack de locomotion embarqués dans le GLB :
+// Idle au repos, Walking / Running / strafes en déplacement selon la
+// direction et l'allure. Turn180 sert au demi-tour (S) ; Jump et les clips
+// de virage sont embarqués sans déclencheur pour l'instant. En vue
+// subjective la tête est masquée pour ne pas cacher la caméra, et le corps
+// disparaît au-delà du sprint (véhicule).
 function createCharacter(engine, player) {
-  var BODY_SCALE = 1.3;   // le K9 mesure ~1,4 m ; l'œil du joueur est à 1,7 m
-  var CLIP_SPEED = 1.28;  // vitesse d'avancée naturelle du clip de marche (m/s)
-  // Correspondance os source (Mixamo) -> os cible (ValveBiped), du bassin vers
-  // les extrémités : l'ordre garantit que chaque parent est traité avant ses
-  // enfants lors du retargeting.
-  var MAP = [
-    ['mixamorigHips', 'ValveBipedBip01_Pelvis_04'],
-    ['mixamorigSpine', 'ValveBipedBip01_Spine_055'],
-    ['mixamorigSpine1', 'ValveBipedBip01_Spine1_056'],
-    ['mixamorigSpine2', 'ValveBipedBip01_Spine2_057'],
-    ['mixamorigNeck', 'ValveBipedBip01_Neck1_059'],
-    ['mixamorigHead', 'ValveBipedBip01_Head1_060'],
-    ['mixamorigLeftShoulder', 'ValveBipedBip01_L_Clavicle_0125'],
-    ['mixamorigLeftArm', 'ValveBipedBip01_L_UpperArm_0126'],
-    ['mixamorigLeftForeArm', 'ValveBipedBip01_L_Forearm_0132'],
-    ['mixamorigLeftHand', 'ValveBipedBip01_L_Hand_0139'],
-    ['mixamorigRightShoulder', 'ValveBipedBip01_R_Clavicle_064'],
-    ['mixamorigRightArm', 'ValveBipedBip01_R_UpperArm_065'],
-    ['mixamorigRightForeArm', 'ValveBipedBip01_R_Forearm_071'],
-    ['mixamorigRightHand', 'ValveBipedBip01_R_Hand_078'],
-    ['mixamorigLeftUpLeg', 'ValveBipedBip01_L_Thigh_05'],
-    ['mixamorigLeftLeg', 'ValveBipedBip01_L_Calf_06'],
-    ['mixamorigLeftFoot', 'ValveBipedBip01_L_Foot_07'],
-    ['mixamorigLeftToeBase', 'ValveBipedBip01_L_Toe0_08'],
-    ['mixamorigRightUpLeg', 'ValveBipedBip01_R_Thigh_030'],
-    ['mixamorigRightLeg', 'ValveBipedBip01_R_Calf_031'],
-    ['mixamorigRightFoot', 'ValveBipedBip01_R_Foot_032'],
-    ['mixamorigRightToeBase', 'ValveBipedBip01_R_Toe0_033'],
-  ];
+  var BODY_SCALE = 1.56;  // le K9 mesure ~1,4 m ; agrandi pour tenir face aux
+                          // speeders (~5 m) et au décor, il fait ~2,2 m
+  var CLIP_SPEED = 4.8;   // vitesse d'avancée naturelle du clip de marche (m/s) :
+                          // suit BODY_SCALE (la foulée grandit avec le corps)
+  var FADE = 0.25;        // durée des fondus entre deux clips (s)
+  var RUN_CLIP_SPEED = 8.4; // vitesse naturelle du clip Running (u/s) : le
+                            // timeScale de la course en découle pour limiter
+                            // le glissement des pieds en sprint (suit aussi
+                            // BODY_SCALE)
   var body = new THREE.Group();
   // Le modèle regarde +Z au repos alors que le joueur regarde -Z à yaw nul.
   body.rotation.y = Math.PI;
   engine.scene.add(body);
 
   var model = null;        // scène K9 chargée (accrochée au groupe, à l'échelle)
-  var srcRoot = null;      // racine du squelette source (clip de marche, hors scène)
-  var walkRoot = null;
-  var mixer = null;
-  var pairs = null;        // appariement source/cible + quaternions de repos
-  var rsInv = null;        // repos source monde, inversés (constants)
-  var rt = null;           // repos cible monde, exprimés au repère du corps
-  var sAnim = 1;           // échelle des déplacements de hanches (proportions K9)
-  var pelvisRestLocal = null; // position de repos du bassin (pose immobile)
-  var modelToPelvis = null;   // matrice constante modèle -> espace du bassin
-  var idleLocals = null;   // pose immobile : quaternions locaux par os apparié
-  var headBone = null;     // os de la tête (repère pour les mesh du casque)
+  var mixer = null;        // lecteur d'animations du modèle
+  var actions = {};        // clips par nom (Idle, Walking, Running...)
+  var currentName = null;  // clip en cours de lecture
+  var moving = false;      // état de déplacement du joueur à la frame précédente
+  var clipMarche = 'Walking'; // clip de locomotion courant selon la direction (avant, strafe G/D)
+  var dos = false;         // personnage tourné face à la caméra (demi-tour S)
+  var turning = false;     // Turn180 en cours (l'état dos bascule à sa fin)
+  var dosCible = false;    // état dos visé par le virage en cours
   var headMeshes = [];     // mesh du casque, masqués en vue subjective
   var prevX = null, prevZ = null;
-  var moveBlend = 0;       // 0 = immobile, 1 = marche (fondu entre les deux poses)
 
-  // Retrouve un objet par nom exact dans une hiérarchie.
-  function findBone(root, name) {
-    var found = null;
-    root.traverse(function (o) { if (!found && o.name === name) found = o; });
-    return found;
+  // Enchaîne un clip en fondu depuis celui en cours. Un clip interrompu
+  // (fondé en sortie, pondération nulle) est repris depuis son début. La
+  // durée de fondu est réglable : les enchaînements de marche demandent un
+  // recouvrement plus long que les départs/arrêts.
+  function play(name, fade) {
+    if (fade === undefined) fade = FADE;
+    var next = actions[name];
+    if (!next) return;
+    if (currentName === name && next.getEffectiveWeight() > 0.05) return;
+    next.reset();
+    next.setEffectiveTimeScale(1).setEffectiveWeight(1);
+    if (fade > 0) {
+      next.fadeIn(fade).play();
+      if (currentName && actions[currentName]) actions[currentName].fadeOut(fade);
+    } else {
+      // Coupe franche : réservée aux enchaînements dont les poses se
+      // correspondent exactement (fin du demi-tour), où le fondu ferait un
+      // va-et-vient de rotation.
+      next.play();
+      if (currentName && actions[currentName]) actions[currentName].stop();
+    }
+    currentName = name;
   }
 
-  // Construit l'appariement des deux squelettes et les repères de repos :
-  // quaternions monde de chaque os avant toute animation, échelle des
-  // déplacements de hanches, et matrice constante vers l'espace du bassin.
-  // Appelé à la première frame après chargement des deux GLB, le mixer étant
-  // encore vierge : les deux rigs sont alors exactement à leur repos.
-  function buildPairs() {
-    var g0 = body.getWorldQuaternion(new THREE.Quaternion());
-    pairs = [];
-    for (var i = 0; i < MAP.length; i++) {
-      var s = findBone(srcRoot, MAP[i][0]);
-      var t = findBone(model, MAP[i][1]);
-      if (!s || !t) continue;
-      pairs.push({ s: s, t: t });
+  // Charge le corps avec les clips du pack de locomotion ; l'Idle démarre
+  // dès le chargement.
+  var loader = new THREE.GLTFLoader();
+  loader.load('assets/k9_pack.glb', function (gltf) {
+    model = gltf.scene;
+    model.scale.setScalar(BODY_SCALE);
+    body.add(model);
+    mixer = new THREE.AnimationMixer(model);
+    for (var i = 0; i < gltf.animations.length; i++) {
+      actions[gltf.animations[i].name] = mixer.clipAction(gltf.animations[i]);
     }
-    rsInv = [];
-    rt = [];
-    for (var j = 0; j < pairs.length; j++) {
-      var qs = pairs[j].s.getWorldQuaternion(new THREE.Quaternion());
-      // Le corps est déjà tourné (yaw initial) : les repères cibles sont
-      // ramenés au repère local du groupe pour rester valables en mouvement.
-      var qt = pairs[j].t.getWorldQuaternion(new THREE.Quaternion()).premultiply(g0.clone().invert());
-      rsInv.push(qs.clone().invert());
-      rt.push(qt);
-    }
-    // Échelle d'animation : rapport des hauteurs de bassin au repos, mesurée
-    // en unités du modèle (l'échelle d'affichage du corps reste à part).
-    var srcHips = pairs[0].s.getWorldPosition(new THREE.Vector3());
-    var modelInv = new THREE.Matrix4().copy(model.matrixWorld).invert();
-    var tgtHips = pairs[0].t.getWorldPosition(new THREE.Vector3()).applyMatrix4(modelInv);
-    sAnim = Math.abs(tgtHips.y) / Math.abs(srcHips.y);
-    // Position locale du bassin : la chaîne au-dessus de lui est figée, la
-    // mat constante modèle -> espace local du bassin se calcule une fois pour
-    // toutes au repos (elle ne dépend que de transformations locales fixes).
-    var rootJoint = pairs[0].t.parent;
-    modelToPelvis = new THREE.Matrix4().copy(rootJoint.matrixWorld).invert()
-      .multiply(new THREE.Matrix4().copy(model.matrixWorld));
-    // Vérification : le bassin au repos doit se retrouver à sa position locale.
-    pelvisRestLocal = pairs[0].t.position.clone();
-    var checkRest = new THREE.Vector3(0, tgtHips.y, 0).applyMatrix4(modelToPelvis);
-    if (checkRest.distanceTo(pelvisRestLocal) > 0.01) {
-      modelToPelvis = null; // repère inattendu : on ne touchera pas au bassin
-    }
-    // Pose immobile : tout le corps au repos, sauf les bras ramenés le long
-    // du corps mais écartés du torse (~18°) pour une attitude naturelle
-    // (les deux rigs reposent en T, bras tendus à l'horizontale).
-    idleLocals = [];
-    var idleWorlds = [];
-    var ARM_BONES = {
-      'ValveBipedBip01_L_UpperArm_0126': new THREE.Vector3(0.31, -0.93, 0.08),
-      'ValveBipedBip01_L_Forearm_0132': new THREE.Vector3(0.22, -0.94, 0.24),
-      'ValveBipedBip01_R_UpperArm_065': new THREE.Vector3(-0.31, -0.93, 0.08),
-      'ValveBipedBip01_R_Forearm_071': new THREE.Vector3(-0.22, -0.94, 0.24),
-    };
-    for (var k = 0; k < pairs.length; k++) {
-      var pr = pairs[k];
-      var w = rt[k].clone();
-      // Bras : rotation du repos qui rabat l'os vers la direction visée.
-      if (ARM_BONES[pr.t.name]) {
-        var child = pr.t.children.length ? pr.t.children[0] : null;
-        if (child) {
-          var a = pr.t.getWorldPosition(new THREE.Vector3());
-          var b = child.getWorldPosition(new THREE.Vector3());
-          var restDir = b.sub(a).normalize().applyQuaternion(g0.clone().invert());
-          var fix = new THREE.Quaternion().setFromUnitVectors(restDir, ARM_BONES[pr.t.name].clone().normalize());
-          w = fix.multiply(rt[k].clone());
-        }
+    // L'Idle du pack de locomotion est animé : pas besoin de clip de
+    // remplacement.
+    // Clips à lecture unique : par défaut un clipAction boucle, ce qui ferait
+    // répéter le demi-tour sans fin au lieu de laisser la place au clip
+    // suivant.
+    var ONESHOT = ['Turn180'];
+    for (var s = 0; s < ONESHOT.length; s++) {
+      if (actions[ONESHOT[s]]) {
+        actions[ONESHOT[s]].setLoop(THREE.LoopOnce);
+        actions[ONESHOT[s]].clampWhenFinished = true;
       }
-      idleWorlds.push(w);
-      // Conversion en local par la pose immobile du parent (déjà calculée :
-      // parcours du haut vers le bas), ou par son repos si non apparié.
-      var parentW = idleWorlds[MAP.map(function (m) { return m[1]; }).indexOf(pr.t.parent.name)];
-      if (!parentW) {
-        parentW = pr.t.parent.getWorldQuaternion(new THREE.Quaternion()).premultiply(g0.clone().invert());
-      }
-      idleLocals.push(parentW.clone().invert().multiply(w));
     }
+    mixer.addEventListener('finished', function (e) {
+      // Fin du demi-tour : le corps bascule de 180° à la frame exacte où le
+      // clip s'arrête, sa rotation interne se compensant avec celle du corps
+      // — la coupe franche vers l'idle/marche est alors invisible.
+      if (e.action === actions.Turn180) {
+        dos = dosCible;
+        turning = false;
+        body.rotation.y = player.yaw + (dos ? 0 : Math.PI);
+        play(moving ? 'Walking' : 'Idle', 0);
+      }
+    });
+    play('Idle');
     // Tête invisible en vue subjective : la caméra est dedans et le casque
     // masquerait tout l'écran. On masque les mesh liés majoritairement à l'os
     // de tête (flag visible, fiable) sans jamais modifier l'os lui-même :
     // une échelle ~0 sur l'os se propage au skinning et a rendu le casque
     // invisible même en vue externe.
-    headBone = findBone(model, 'ValveBipedBip01_Head1_060');
-    headMeshes = [];
+    var headBone = null;
+    model.traverse(function (o) {
+      if (!headBone && /head/i.test(o.name) && !/top|end/i.test(o.name)) headBone = o;
+    });
     if (headBone) {
       model.traverse(function (o) {
         if (!o.isSkinnedMesh || o.skeleton.bones.indexOf(headBone) < 0) return;
@@ -444,22 +401,6 @@ function createCharacter(engine, player) {
     model.traverse(function (o) {
       if (o.isMesh) { o.castShadow = true; o.frustumCulled = false; }
     });
-  }
-
-  // Charge le corps et le clip de marche ; l'animation démarre quand les
-  // deux sont prêts (appariement à la première frame d'update).
-  var loader = new THREE.GLTFLoader();
-  loader.load('assets/k9_trooper.glb', function (gltf) {
-    model = gltf.scene;
-    model.scale.setScalar(BODY_SCALE);
-    body.add(model);
-  });
-  loader.load('assets/mixamo_walk.glb', function (gltf) {
-    srcRoot = gltf.animations && gltf.animations.length ? gltf.scene : null;
-    if (!srcRoot) return;
-    walkRoot = srcRoot;
-    mixer = new THREE.AnimationMixer(srcRoot);
-    mixer.clipAction(gltf.animations[0]).play();
   });
 
   // Bascule de vue première/troisième personne sur F5 (le navigateur ne
@@ -475,13 +416,15 @@ function createCharacter(engine, player) {
       : 'Vue : première personne (F5). Casque masqué.');
   });
 
-  // Boucle d'animation : suit le joueur, joue le clip source puis transfère
-  // les rotations vers le rig K9, avec fondu vers la pose immobile à l'arrêt.
+  // Boucle d'animation : suit le joueur et enchaîne les clips selon son
+  // état (immobile, visée, démarrage de marche, marche).
   return {
     update: function (delta) {
-      if (!model || !srcRoot) return;
+      if (!model || !mixer) return;
       // Vitesse horizontale réelle du joueur : détecte la marche et dose la
       // vitesse du clip ; au-delà du sprint (véhicule), le corps est masqué.
+      // Le corps est mis à jour APRÈS le contrôleur : le déplacement mesuré
+      // et le delta viennent de la même frame, la mesure est donc exacte.
       var speed = 0;
       if (prevX !== null) {
         speed = Math.hypot(player.position.x - prevX, player.position.z - prevZ) / Math.max(delta, 0.0001);
@@ -490,50 +433,78 @@ function createCharacter(engine, player) {
       prevZ = player.position.z;
       body.visible = speed < 12;
       body.position.set(player.position.x, player.position.y - EYE_HEIGHT, player.position.z);
-      body.rotation.y = player.yaw + Math.PI;
-      // Matrices à jour avant l'appariement : il lit les poses de repos
-      // monde des deux squelettes à sa première exécution.
-      body.updateMatrixWorld(true);
-      if (!pairs) buildPairs();
+      // Orientation du corps : face au regard par défaut, mais retournée de
+      // 180° après un demi-tour (S) tant que le personnage reste « dos ».
+      body.rotation.y = player.yaw + (dos ? 0 : Math.PI);
       // Casque : visible seulement en vue externe ; en vue subjective la
       // caméra est dedans et le masquerait tout l'écran.
       for (var h = 0; h < headMeshes.length; h++) {
         headMeshes[h].visible = engine.camera.thirdPerson;
       }
-      moveBlend += ((speed > 0.5 ? 1 : 0) - moveBlend) * Math.min(1, delta * 7);
-      // Lecture du clip source : accéléré si le joueur va plus vite que la
-      // démarche naturelle, pour limiter le glissement des pieds.
-      mixer.timeScale = Math.min(2.2, Math.max(1, speed / CLIP_SPEED));
-      mixer.update(delta);
-      walkRoot.updateMatrixWorld(true);
-      // Le repère du corps tourne avec le joueur : on le retire des rotations
-      // monde pour que les os restent posés relativement au corps.
-      var gInv = body.getWorldQuaternion(new THREE.Quaternion()).invert();
-      var qSrc = new THREE.Quaternion();
-      var qParent = new THREE.Quaternion();
-      var vHips = new THREE.Vector3();
-      for (var i = 0; i < pairs.length; i++) {
-        var pr = pairs[i];
-        // Rotation monde voulue dans le repère du corps : rotation monde de
-        // l'os source, corrigée de l'écart de repos entre les deux rigs.
-        var wTarget = qSrc.copy(pr.s.getWorldQuaternion(new THREE.Quaternion()))
-          .multiply(rsInv[i]).multiply(rt[i]);
-        // Conversion en rotation locale : parent courant (déjà retargeté,
-        // ancêtres à jour) ramené au repère du corps.
-        var qLocal = qParent.copy(pr.t.parent.getWorldQuaternion(new THREE.Quaternion()))
-          .premultiply(gInv).invert().multiply(wTarget);
-        if (moveBlend < 1) qLocal.slerp(idleLocals[i], 1 - moveBlend);
-        pr.t.quaternion.copy(qLocal);
-        if (i === 0 && modelToPelvis) {
-          // Bassin : hauteur des hanches source ramenée aux proportions K9,
-          // sans l'avancée du clip (le déplacement vient du joueur) ; fondu
-          // complet vers la pose de repos à l'arrêt.
-          var hipsY = pr.s.getWorldPosition(vHips).y * sAnim;
-          var local = new THREE.Vector3(0, hipsY, 0).applyMatrix4(modelToPelvis);
-          if (moveBlend < 1) local.lerp(pelvisRestLocal, 1 - moveBlend);
-          pr.t.position.copy(local);
+      // Demi-tour : en troisième personne, S lance le virage 180° (le
+      // personnage finit face à la caméra) ; Z le fait revenir face au
+      // regard. Pendant le virage, la machine à clips est suspendue.
+      var forward = (player.keys['KeyW'] ? 1 : 0) - (player.keys['KeyS'] ? 1 : 0);
+      var strafe = (player.keys['KeyD'] ? 1 : 0) - (player.keys['KeyA'] ? 1 : 0);
+      // Clip de locomotion selon la direction : pas latéral quand seul Q/D
+      // est pressé. Personnage retourné (dos à l'avatar face caméra) : sa
+      // gauche et sa droite sont inversées par rapport à l'écran, on échange
+      // donc les clips pour que D parte toujours vers la droite à l'écran.
+      var strafeRel = dos ? -strafe : strafe;
+      // Sprint partagé avec le contrôleur : Maj, sauf épuisé ou sans endurance.
+      var sprinting = (player.keys['ShiftLeft'] || player.keys['ShiftRight']) &&
+          !player.exhausted && player.stamina > 0;
+      clipMarche = 'Walking';
+      if (forward === 0 && strafe !== 0) {
+        // Pas latéral quand seul Q/D est pressé (le pack n'a pas de course
+        // latérale : le sprint latéral garde le pas de marche).
+        clipMarche = strafeRel > 0 ? 'StrafeRight' : 'StrafeLeft';
+      } else if (sprinting && forward > 0) {
+        // Course seulement en avant : il n'y a pas de clip de course arrière
+        // ni latérale, on reste sur la marche ailleurs.
+        clipMarche = 'Running';
+      }
+      if (!turning && engine.camera.thirdPerson) {
+        if (!dos && forward < 0) {
+          turning = true;
+          dosCible = true;
+          play('Turn180', 0.1);
+        } else if (dos && forward > 0) {
+          turning = true;
+          dosCible = false;
+          play('Turn180', 0.1);
         }
       }
+      // Le contrôleur du joueur gèle le déplacement tant que le demi-tour
+      // tourne : le personnage pivote sur place au lieu de glisser. L'état
+      // dos lui sert d'anticipation le frame où la touche est pressée.
+      player.tourne = turning;
+      player.dos = dos;
+      // Détection de la marche avec hystérésis : on démarre plus vite qu'on
+      // ne s'arrête, sinon une vitesse qui flirte avec le seuil fait
+      // scintiller les transitions entre les clips.
+      var isMoving = moving ? speed > 0.2 : speed > 0.5;
+      if (!turning) {
+        if (isMoving) {
+          if (!moving) {
+            // Départ de l'immobile : fondu direct vers le clip courant (le
+            // pack n'a pas de clip de démarrage dédié).
+            play(clipMarche);
+          } else if (currentName !== clipMarche) {
+            // Changement de direction ou d'allure en mouvement : fondu direct
+            // entre les clips de locomotion.
+            play(clipMarche);
+          }
+        } else {
+          play('Idle');
+        }
+      }
+      moving = isMoving;
+      // Vitesse de lecture calée sur la vitesse réelle du joueur et le clip
+      // courant, pour limiter le glissement des pieds.
+      var clipSpeed = currentName === 'Running' ? RUN_CLIP_SPEED : CLIP_SPEED;
+      mixer.timeScale = isMoving ? Math.min(2.2, Math.max(0.7, speed / clipSpeed)) : 1;
+      mixer.update(delta);
     }
   };
 }
@@ -4810,17 +4781,25 @@ Player.prototype.update = function (delta) {
   }
   var forwardInput = (this.keys['KeyW'] ? 1 : 0) - (this.keys['KeyS'] ? 1 : 0);
   var strafeInput = (this.keys['KeyD'] ? 1 : 0) - (this.keys['KeyA'] ? 1 : 0);
+  // Demi-tour : le corps animé (mis à jour après ce contrôleur) déclenche le
+  // virage dès que S est pressé en troisième personne (ou W une fois dos à la
+  // caméra). On gèle le déplacement par anticipation dès cette frame — avec
+  // l'état courant — sinon le personnage glisse une frame avant de pivoter ;
+  // this.tourne (posé par le corps) prend le relais pendant tout le virage.
+  var bloque = this.tourne === true ||
+      (this.camera.thirdPerson && !this.dos && forwardInput < 0) ||
+      (this.camera.thirdPerson && this.dos && forwardInput > 0);
   // Sprint tant qu'il reste de l'endurance : la barre se vide pendant
   // l'effort et se recharge dès qu'on cesse de sprinter, même à l'arrêt.
   // Quand elle tombe à zéro, le joueur est épuisé : plus de sprint du tout
   // tant que la barre n'est pas revenue à 100 % (anti-scintillement).
-  var wantsSprint = (this.keys['ShiftLeft'] || this.keys['ShiftRight']) && (forwardInput !== 0 || strafeInput !== 0);
+  var wantsSprint = !bloque && (this.keys['ShiftLeft'] || this.keys['ShiftRight']) && (forwardInput !== 0 || strafeInput !== 0);
   var sprinting = wantsSprint && !this.exhausted && this.stamina > 0;
   this.stamina = Math.max(0, Math.min(1, this.stamina + (sprinting ? -delta / STAMINA_DRAIN_TIME : delta / STAMINA_REGEN_TIME)));
   if (this.stamina <= 0) this.exhausted = true;
   else if (this.exhausted && this.stamina >= 1) this.exhausted = false;
   var speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
-  if (forwardInput !== 0 || strafeInput !== 0) {
+  if ((forwardInput !== 0 || strafeInput !== 0) && !bloque) {
     var sinYaw = Math.sin(this.yaw);
     var cosYaw = Math.cos(this.yaw);
     var dx = -sinYaw * forwardInput + cosYaw * strafeInput;
@@ -4906,7 +4885,10 @@ try {
     // (position et rotation de la frame) au moment du rayon de tir.
     engine.updatables.push(createBlasters(engine, player));
     // Corps animé du joueur : suit la position/yaw du joueur déjà mis à jour
-    // cette frame, et pose ses pieds au niveau du sol sous les yeux.
+    // cette frame — sinon son corps traîne d'une frame derrière la caméra et
+    // la marche devient saccadée (comme la caméra du speeder à ses débuts).
+    // Le gel du déplacement pendant le demi-tour est anticipé par le
+    // contrôleur lui-même (voir Player.update).
     engine.updatables.push(createCharacter(engine, player));
     // Lampe frontale : projecteur chaud activé avec L. Le projecteur et sa
     // cible sont posés dans la scène et pilotés explicitement chaque frame :
