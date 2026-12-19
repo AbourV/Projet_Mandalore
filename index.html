@@ -15,7 +15,7 @@
   #equip-wheel { position: fixed; top: 50%; left: 50%; width: 400px; height: 400px; margin: -200px 0 0 -200px; border-radius: 50%; background: rgba(24,21,18,.82); display: none; pointer-events: none; }
   /* Viseurs d'armes : un motif SVG par blaster, centré à l'écran. */
   .reticle { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); display: none; pointer-events: none; filter: drop-shadow(0 0 2px rgba(0,0,0,.85)); }
-  .reticle line, .reticle rect { stroke: #fff; fill: #fff; stroke-width: 7; stroke-linecap: round; }
+  .reticle line, .reticle rect { stroke: #fff; fill: #fff; stroke-width: 4.5; stroke-linecap: round; }
   #equip-wheel.open { display: block; }
   .equip-divider { position: absolute; top: 0; left: 50%; width: 2px; height: 100%; margin-left: -1px; background: rgba(255,255,255,.08); }
   .equip-slot { position: absolute; top: 50%; left: 50%; width: 88px; height: 88px; margin: -44px 0 0 -44px; border-radius: 12px; background: rgba(255,255,255,.06); text-align: center; }
@@ -69,16 +69,16 @@
 <!-- Viseurs d'armes : un motif par blaster, affiché au centre de l'écran
      quand l'arme correspondante est équipée (T pour le fusil MN, triangle
      pour le compact). Masqués par défaut, pilotés par createBlasters. -->
-<div id="reticle-mn" class="reticle"><svg width="72" height="72" viewBox="0 0 96 96">
+<div id="reticle-mn" class="reticle"><svg width="46" height="46" viewBox="0 0 96 96">
   <line x1="12" y1="24" x2="40" y2="24" />
   <line x1="56" y1="24" x2="84" y2="24" />
   <line x1="48" y1="34" x2="48" y2="82" />
 </svg></div>
-<div id="reticle-compact" class="reticle"><svg width="72" height="72" viewBox="0 0 96 96">
+<div id="reticle-compact" class="reticle"><svg width="46" height="46" viewBox="0 0 96 96">
   <line x1="48" y1="8" x2="48" y2="34" />
   <line x1="22" y1="68" x2="36" y2="57" />
   <line x1="74" y1="68" x2="60" y2="57" />
-  <rect x="44.5" y="44.5" width="7" height="7" />
+  <rect x="45" y="45" width="6" height="6" />
 </svg></div>
 <div id="minimap">
   <div id="minimap-ring"><span class="n">N</span><span class="e">E</span><span class="s">S</span><span class="w">O</span></div>
