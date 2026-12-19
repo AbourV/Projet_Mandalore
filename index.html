@@ -346,12 +346,19 @@ var BLASTER_SPECS = [
     reticleId: 'reticle-revolver',
     // Revolver lourd : coup par coup lent mais précis, bolt jaune épais,
     // fort recul de bascule (canon qui se lève au départ du coup).
-    // Modèle source très grand (~840 unités de long) : échelle minuscule
-    // pour revenir à une taille d'arme en main comparable au compact.
-    // Le canon du GLB est le long de +X : rotation pour l'aligner sur -Z.
-    scale: 0.0006, modelRot: [0, Math.PI / 2, 0], viewPos: [0.28, -0.26, -0.3], adsZ: -0.3, adsFov: 46,
+    // Modèle source très grand (~2000 unités de long, 1,25 m une fois à
+    // l'échelle 0,0006) : échelle réduite pour revenir à la taille réelle
+    // d'un revolver (~0,42 m), entre le compact et le fusil.
+    // Le GLB est couché sur le flanc (canon le long de +X, haut vers +Z) :
+    // double rotation pour le redresser canon vers -Z, haut vers +Y.
+    scale: 0.0002, modelRot: [0, Math.PI / 2, Math.PI / 2], modelRotOrder: 'ZYX',
+    // Mire F5 : reculée juste assez pour que la culasse (~0,21 m) reste
+    // devant le plan proche de la caméra.
+    viewPos: [0.28, -0.26, -0.45], adsZ: -0.4, adsFov: 46,
     // Calage main droite : même pose que les deux autres armes (même main).
-    handScale: 1.2, handRot: [1.404, 0.43, -1.298], grip: [0, -0.06, 0.15],
+    // Grip recalé sur la poignée du revolver (arrière-bas du modèle redressé,
+    // à l'échelle 0,0002).
+    handScale: 1.2, handRot: [1.404, 0.43, -1.298], grip: [0, -0.08, 0.15],
     fireInterval: 0.6, auto: false, spread: 0.004, kick: 0.012,
     boltColor: 0xffc84a, boltRadius: 0.045, tracerLife: 0.12,
     gunKick: 0.1, impactSize: 0.7,
@@ -368,8 +375,12 @@ var blasterLookScale = 1;
 // ramené à l'origine du groupe — la bouche du canon se calcule alors à
 // -longueur/2 sur l'axe du regard.
 function normalizeBlasterModel(raw, spec) {
-  // Modèle source désaxé : modelRot le réaligne (canon vers -Z) avant calage.
-  if (spec.modelRot) raw.rotation.set(spec.modelRot[0], spec.modelRot[1], spec.modelRot[2]);
+  // Modèle source désaxé : modelRot (avec son ordre d'Euler optionnel) le
+  // réaligne canon vers -Z et haut vers +Y avant calage et mesure.
+  if (spec.modelRot) {
+    raw.rotation.order = spec.modelRotOrder || raw.rotation.order;
+    raw.rotation.set(spec.modelRot[0], spec.modelRot[1], spec.modelRot[2]);
+  }
   raw.scale.set(spec.scale, spec.scale, spec.scale);
   raw.updateMatrixWorld(true);
   var box = new THREE.Box3().setFromObject(raw);
