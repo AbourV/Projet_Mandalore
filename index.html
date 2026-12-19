@@ -60,6 +60,28 @@
   #binoc-zoom-tick { position: absolute; top: 346px; right: 198px; width: 12px; height: 8px; background: #d9e4d6; }
   #binoc-zoom-value { position: absolute; top: 726px; right: 196px; font-size: 18px; }
   #binoc-range { position: absolute; bottom: 26px; left: 50%; transform: translateX(-50%); font-size: 18px; letter-spacing: 3px; font-weight: 700; }
+  /* Menu options : overlay plein écran ouvert quand la souris est libérée
+     (Échap), refermé par « Reprendre ». Un seul panneau, des sous-vues
+     (accueil, aide, graphismes, son, souris) montrées une à la fois. */
+  #menu-options { position: fixed; top: 0; left: 0; right: 0; bottom: 0; display: none; align-items: center; justify-content: center; background: rgba(8,6,5,.72); font-family: 'Segoe UI', system-ui, sans-serif; color: #e8d5c4; z-index: 50; }
+  #menu-options.open { display: flex; }
+  #menu-panel { width: min(700px, 92vw); max-height: 86vh; overflow: auto; background: rgba(24,21,18,.95); border: 1px solid rgba(255,255,255,.12); border-radius: 14px; padding: 26px 34px; box-shadow: 0 12px 40px rgba(0,0,0,.6); }
+  #menu-panel h2 { margin: 0 0 16px; font-size: 17px; letter-spacing: 3px; text-transform: uppercase; opacity: .9; }
+  .menu-view { display: none; }
+  .menu-view.open { display: block; }
+  .menu-btn { display: block; width: 100%; margin: 10px 0; padding: 12px 18px; font-size: 15px; color: #e8d5c4; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14); border-radius: 8px; cursor: pointer; text-align: left; font-family: inherit; }
+  .menu-btn:hover { background: rgba(255,255,255,.15); }
+  .menu-back { margin-top: 18px; opacity: .8; }
+  /* Aide : commandes réparties en trois colonnes égales. */
+  .menu-aide-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px 22px; font-size: 13px; line-height: 1.5; }
+  .menu-aide-grid b { color: #ffb37a; font-weight: 600; }
+  /* Lignes de réglage : libellé à gauche, contrôle à droite. */
+  .menu-row { display: flex; align-items: center; justify-content: space-between; margin: 16px 0; font-size: 14px; gap: 16px; }
+  .menu-row input[type=range] { width: 210px; accent-color: #ffb37a; }
+  .menu-seg { display: flex; gap: 6px; }
+  .menu-seg button { padding: 7px 14px; font-size: 13px; color: #e8d5c4; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14); border-radius: 6px; cursor: pointer; font-family: inherit; }
+  .menu-seg button.select { background: rgba(255,255,255,.2); border-color: rgba(255,255,255,.4); }
+  .opt-toggle { min-width: 120px; padding: 7px 14px; font-size: 13px; color: #e8d5c4; background: rgba(255,255,255,.07); border: 1px solid rgba(255,255,255,.14); border-radius: 6px; cursor: pointer; font-family: inherit; }
 </style>
 </head>
 <body>
@@ -103,6 +125,72 @@
   <div id="binoc-zoom-value">X1.0</div>
   <div id="binoc-range">PORTÉE --- M</div>
 </div>
+<!-- Menu options : ouvert automatiquement à la sortie du pointer lock
+     (Échap). Les boutons data-menu naviguent entre les sous-vues. -->
+<div id="menu-options">
+  <div id="menu-panel">
+    <div class="menu-view open" id="menu-view-accueil">
+      <h2>Options</h2>
+      <button class="menu-btn" data-menu="reprendre">Reprendre la partie</button>
+      <button class="menu-btn" data-menu="aide">Aide — commandes</button>
+      <button class="menu-btn" data-menu="graphismes">Graphismes</button>
+      <button class="menu-btn" data-menu="son">Son</button>
+      <button class="menu-btn" data-menu="souris">Souris</button>
+    </div>
+    <div class="menu-view" id="menu-view-aide">
+      <h2>Aide — commandes</h2>
+      <div class="menu-aide-grid">
+        <span><b>ZQSD / WASD</b> — se déplacer</span>
+        <span><b>Maj</b> — courir</span>
+        <span><b>Espace</b> — sauter</span>
+        <span><b>C</b> — accroupi (arme en main)</span>
+        <span><b>E</b> — monter sur un speeder</span>
+        <span><b>L</b> — lampe frontale</span>
+        <span><b>1 / 2</b> — blasters</span>
+        <span><b>B</b> — jumelles</span>
+        <span><b>Clic gauche</b> — tirer</span>
+        <span><b>Clic droit</b> — viser (épaule)</span>
+        <span><b>Clic molette</b> — changer d'épaule</span>
+        <span><b>F5</b> — mire (1re personne)</span>
+        <span><b>Échap</b> — menu options</span>
+      </div>
+      <button class="menu-btn menu-back" data-menu="accueil">Retour</button>
+    </div>
+    <div class="menu-view" id="menu-view-graphismes">
+      <h2>Graphismes</h2>
+      <div class="menu-row">
+        <span>Ombres portées</span>
+        <button id="opt-ombres" class="opt-toggle">Activées</button>
+      </div>
+      <div class="menu-row">
+        <span>Qualité des ombres</span>
+        <div class="menu-seg" id="opt-ombre-qualite">
+          <button data-q="1024">Basse</button>
+          <button data-q="2048" class="select">Moyenne</button>
+          <button data-q="4096">Haute</button>
+        </div>
+      </div>
+      <button class="menu-btn menu-back" data-menu="accueil">Retour</button>
+    </div>
+    <div class="menu-view" id="menu-view-son">
+      <h2>Son</h2>
+      <div class="menu-row">
+        <span>Volume des tirs</span>
+        <input type="range" id="opt-volume" min="0" max="100" step="5">
+      </div>
+      <button class="menu-btn menu-back" data-menu="accueil">Retour</button>
+    </div>
+    <div class="menu-view" id="menu-view-souris">
+      <h2>Souris</h2>
+      <div class="menu-row">
+        <span>Sensibilité</span>
+        <input type="range" id="opt-sensibilite" min="20" max="200" step="5">
+        <span id="opt-sensibilite-val"></span>
+      </div>
+      <button class="menu-btn menu-back" data-menu="accueil">Retour</button>
+    </div>
+  </div>
+</div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
 <script>
@@ -122,6 +210,22 @@ var STAMINA_DRAIN_TIME = 4;
 var STAMINA_REGEN_TIME = 7;
 var LOOK_SENSITIVITY = 0.0022;
 var PITCH_LIMIT = Math.PI / 2 - 0.05;
+// Options du menu Échap : multiplicateur de sensibilité souris (1 = défaut)
+// et volume des tirs (0..1), persistés dans le stockage local pour retrouver
+// ses réglages d'une session à l'autre.
+var sourisSensibilite = 1;
+var sonVolume = 0.6;
+try {
+  var optionsStockees = JSON.parse(localStorage.getItem('nevarro_options') || '{}');
+  if (typeof optionsStockees.sourisSensibilite === 'number') sourisSensibilite = optionsStockees.sourisSensibilite;
+  if (typeof optionsStockees.sonVolume === 'number') sonVolume = optionsStockees.sonVolume;
+} catch (e) { /* stockage indisponible : on garde les valeurs par défaut */ }
+// Enregistre les options courantes dans le stockage local.
+function enregistrerOptions() {
+  try {
+    localStorage.setItem('nevarro_options', JSON.stringify({ sourisSensibilite: sourisSensibilite, sonVolume: sonVolume }));
+  } catch (e) { /* stockage indisponible : les réglages ne seront pas conservés */ }
+}
 var GROUND_LIMIT = 975;
 var SKY_ZENITH = 0x5d6a76;
 var SKY_HORIZON = 0xc9b7a3;
@@ -696,7 +800,7 @@ function createBlasters(engine, player) {
   // pour le MN, bref et aigu pour le compact.
   function playShotSound(spec) {
     var Ctx = window.AudioContext || window.webkitAudioContext;
-    if (!Ctx) return;
+    if (!Ctx || sonVolume <= 0) return;
     if (!audio) audio = new Ctx();
     if (audio.state === 'suspended') audio.resume();
     var osc = audio.createOscillator();
@@ -705,7 +809,7 @@ function createBlasters(engine, player) {
     osc.type = 'sawtooth';
     osc.frequency.setValueAtTime(spec.soundFreq, t);
     osc.frequency.exponentialRampToValueAtTime(spec.soundFreq * 0.35, t + spec.soundTime);
-    gain.gain.setValueAtTime(0.12, t);
+    gain.gain.setValueAtTime(0.12 * sonVolume, t);
     gain.gain.exponentialRampToValueAtTime(0.001, t + spec.soundTime);
     osc.connect(gain);
     gain.connect(audio.destination);
@@ -1049,7 +1153,7 @@ var MASSIFS = [
   { x: -350, z: -520, radius: 330, height: 70, freq: 0.005, seed: 707.1 }
 ];
 
-var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — Espace : sauter — C : accroupi (arme) — E : speeder — L : lampe — 1/2 : blasters — clic droit : viser — clic molette : épaule — F5 : mire — Échap : libérer la souris.';
+var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — Espace : sauter — C : accroupi (arme) — E : speeder — L : lampe — 1/2 : blasters — clic droit : viser — clic molette : épaule — F5 : mire — Échap : options.';
 var HINT_UNLOCKED = 'Cliquez sur la scène pour prendre le contrôle.';
 
 function showInfo(text, isError) {
@@ -4970,8 +5074,8 @@ function Player(camera, domElement, rockColliders) {
   });
   document.addEventListener('mousemove', function (e) {
     if (!self.isLocked) return;
-    self.yaw -= e.movementX * LOOK_SENSITIVITY * blasterLookScale;
-    self.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, self.pitch - e.movementY * LOOK_SENSITIVITY * blasterLookScale));
+    self.yaw -= e.movementX * LOOK_SENSITIVITY * blasterLookScale * sourisSensibilite;
+    self.pitch = Math.max(-PITCH_LIMIT, Math.min(PITCH_LIMIT, self.pitch - e.movementY * LOOK_SENSITIVITY * blasterLookScale * sourisSensibilite));
     // Horodatage du dernier mouvement : utilisé par le recentrage du regard
     // à cheval sur le speeder (voir createSpeederRide).
     self.lastLookTime = performance.now();
@@ -5135,6 +5239,98 @@ try {
     // Blasters : enregistré après le joueur pour que la caméra soit à jour
     // (position et rotation de la frame) au moment du rayon de tir.
     engine.updatables.push(createBlasters(engine, player));
+    // Menu options : s'ouvre automatiquement quand la souris est libérée
+    // (Échap), se referme sur « Reprendre ». Les sous-vues (aide, graphismes,
+    // son, souris) sont des blocs du même panneau montrés un à la fois.
+    var menuEl = document.getElementById('menu-options');
+    var menuDejaVerrouille = false;
+    // Montre la sous-vue demandée du panneau options.
+    function montrerVueMenu(nom) {
+      var vues = menuEl.querySelectorAll('.menu-view');
+      for (var i = 0; i < vues.length; i++) vues[i].classList.toggle('open', vues[i].id === 'menu-view-' + nom);
+    }
+    // Referme le menu et ramène le panneau sur l'accueil pour la prochaine fois.
+    function fermerMenuOptions() {
+      menuEl.classList.remove('open');
+      montrerVueMenu('accueil');
+    }
+    document.addEventListener('pointerlockchange', function () {
+      var verrouille = document.pointerLockElement === engine.renderer.domElement;
+      if (verrouille) {
+        menuDejaVerrouille = true;
+        fermerMenuOptions();
+      } else if (menuDejaVerrouille) {
+        // Échap : le menu ne s'ouvre qu'une fois la partie commencée,
+        // pas au chargement où l'écran invite déjà à cliquer.
+        menuEl.classList.add('open');
+      }
+    });
+    // Navigation : chaque bouton data-menu affiche sa sous-vue, « reprendre »
+    // referme le menu en reprenant le contrôle de la souris.
+    menuEl.addEventListener('click', function (e) {
+      var cible = e.target.closest ? e.target.closest('[data-menu]') : null;
+      if (!cible) return;
+      var action = cible.getAttribute('data-menu');
+      if (action === 'reprendre') {
+        fermerMenuOptions();
+        engine.renderer.domElement.requestPointerLock();
+      } else {
+        montrerVueMenu(action);
+      }
+    });
+    // Ombres portées : coupe ou rétablit la shadow map du moteur. Three.js ne
+    // relit shadowMap.enabled qu'à la (re)compilation des programmes, on force
+    // donc la mise à jour des matériaux pour que l'effet soit immédiat.
+    var boutonOmbres = document.getElementById('opt-ombres');
+    var ombresActivees = true;
+    // Applique l'état des ombres et met à jour le libellé du bouton.
+    function appliquerOmbres(active) {
+      ombresActivees = active;
+      engine.renderer.shadowMap.enabled = active;
+      engine.scene.traverse(function (n) {
+        if (!n.isMesh || !n.material) return;
+        var mats = Array.isArray(n.material) ? n.material : [n.material];
+        for (var i = 0; i < mats.length; i++) mats[i].needsUpdate = true;
+      });
+      boutonOmbres.textContent = active ? 'Activées' : 'Désactivées';
+    }
+    boutonOmbres.addEventListener('click', function () { appliquerOmbres(!ombresActivees); });
+    // Qualité des ombres : redimensionne la shadow map du soleil. L'ancienne
+    // carte est libérée pour que Three.js en fabrique une à la nouvelle taille.
+    var segQualite = document.getElementById('opt-ombre-qualite');
+    segQualite.addEventListener('click', function (e) {
+      if (e.target.tagName !== 'BUTTON') return;
+      var taille = parseInt(e.target.getAttribute('data-q'), 10);
+      engine.scene.traverse(function (n) {
+        if (n.isDirectionalLight && n.castShadow) {
+          n.shadow.mapSize.set(taille, taille);
+          if (n.shadow.map) { n.shadow.map.dispose(); n.shadow.map = null; }
+        }
+      });
+      var boutons = segQualite.querySelectorAll('button');
+      for (var i = 0; i < boutons.length; i++) boutons[i].classList.toggle('select', boutons[i] === e.target);
+    });
+    // Volume des tirs : le curseur va de 0 (muet) à 100 % du niveau de base.
+    var curseurVolume = document.getElementById('opt-volume');
+    curseurVolume.value = Math.round(sonVolume * 100);
+    curseurVolume.addEventListener('input', function () {
+      sonVolume = curseurVolume.value / 100;
+      enregistrerOptions();
+    });
+    // Sensibilité souris : multiplicateur affiché en pourcentage du défaut.
+    var curseurSens = document.getElementById('opt-sensibilite');
+    var sensibiliteVal = document.getElementById('opt-sensibilite-val');
+    curseurSens.value = Math.round(sourisSensibilite * 100);
+    // Affiche la valeur courante de sensibilité à côté du curseur.
+    function afficherSensibilite() {
+      sensibiliteVal.textContent = Math.round(sourisSensibilite * 100) + ' %';
+    }
+    afficherSensibilite();
+    curseurSens.addEventListener('input', function () {
+      sourisSensibilite = curseurSens.value / 100;
+      afficherSensibilite();
+      enregistrerOptions();
+    });
     // Corps animé du joueur : suit la position/yaw du joueur déjà mis à jour
     // cette frame — sinon son corps traîne d'une frame derrière la caméra et
     // la marche devient saccadée (comme la caméra du speeder à ses débuts).
