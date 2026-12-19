@@ -464,17 +464,21 @@ function createCharacter(engine, player) {
     });
   });
 
-  // Bascule de vue première/troisième personne sur F5 (le navigateur ne
-  // doit pas rafraîchir la page : preventDefault systématique).
+  // F5 bascule la mire (première personne) pendant une visée au clic droit :
+  // la vue subjective n'existe plus en dehors de la visée, le jeu reste en
+  // troisième personne. preventDefault : le navigateur ne doit pas
+  // rafraîchir la page.
   document.addEventListener('keydown', function (e) {
     if (e.code !== 'F5') return;
     e.preventDefault();
-    engine.camera.thirdPerson = !engine.camera.thirdPerson;
-    // L'état du casque dans le message sert de diagnostic : il confirme que
-    // le masquage suit bien la vue active.
-    showInfo(engine.camera.thirdPerson
-      ? 'Vue : troisième personne (F5). Casque : ' + (headMeshes.length ? 'affiché' : 'introuvable') + '.'
-      : 'Vue : première personne (F5). Casque masqué.');
+    if (!player.aimingHeld || player.arme < 0) {
+      showInfo('Mire (F5) : disponible uniquement pendant la visée (maintenir le clic droit).');
+      return;
+    }
+    player.vueMire = !player.vueMire;
+    showInfo(player.vueMire
+      ? 'Visée : mire (première personne). F5 : revenir à l\u2019épaule.'
+      : 'Visée : épaule (troisième personne). F5 : passer à la mire.');
   });
 
   // Boucle d'animation : suit le joueur et enchaîne les clips selon son
@@ -492,7 +496,9 @@ function createCharacter(engine, player) {
       }
       prevX = player.position.x;
       prevZ = player.position.z;
-      body.visible = speed < 12;
+      // Corps masqué en vue subjective (mire) : la caméra est dans le
+      // personnage, le voir de l'intérieur boucherait l'écran.
+      body.visible = engine.camera.thirdPerson && speed < 12;
       body.position.set(player.position.x, player.position.y - EYE_HEIGHT, player.position.z);
       // Orientation du corps : face au regard par défaut, mais retournée de
       // 180° après un demi-tour (S) tant que le personnage reste « dos ».
@@ -635,6 +641,7 @@ function createBlasters(engine, player) {
   var triggerHeld = false;
   var aimingHeld = false;
   var adsT = 0;       // progression de la visée (0 hanche, 1 épaule)
+  var mireT = 0;      // progression du zoom mire (0 épaule, 1 première personne)
   var baseFov = engine.camera.fov;
   var prevTrigger = false;
   var cooldown = 0;
@@ -820,12 +827,22 @@ function createBlasters(engine, player) {
       var aiming = aimingHeld && !!gun;
       // État armé et visée exposés au personnage : il enchaîne les clips du
       // pack rifle et passe à l'idle de visée quand on vise (3e personne).
+      // aimingHeld et adsT alimentent aussi la bascule F5 (mire) et le
+      // placement de la caméra épaule dans le contrôleur du joueur.
       player.arme = attached;
       player.aimant = aiming;
+      player.aimingHeld = aimingHeld;
+      player.adsT = adsT;
+      // Relâcher le clic droit ramène toujours à la vue d'épaule : on ne
+      // laisse jamais la mire active sans visée.
+      if (!aiming) player.vueMire = false;
       adsT += ((aiming ? 1 : 0) - adsT) * Math.min(1, delta * 10);
+      mireT += (((player.vueMire && aiming) ? 1 : 0) - mireT) * Math.min(1, delta * 10);
       blasterLookScale = 1 - adsT * 0.45;
       var targetFov = baseFov;
-      if (spec) targetFov = baseFov + (spec.adsFov - baseFov) * adsT;
+      // L'épaule zoome modérément (Ghost Recon) ; la mire resserre tout le
+      // FOV de visée pour aligner les organes de visée au centre.
+      if (spec) targetFov = baseFov + (spec.adsFov - baseFov) * adsT * (0.4 + 0.6 * mireT);
       if (Math.abs(engine.camera.fov - targetFov) > 0.01) {
         engine.camera.fov = targetFov;
         engine.camera.updateProjectionMatrix();
@@ -4973,17 +4990,26 @@ Player.prototype.update = function (delta) {
   }
   var targetY = terrainHeight(this.position.x, this.position.z) + EYE_HEIGHT;
   this.position.y += (targetY - this.position.y) * Math.min(1, delta * 10);
-  if (this.camera.thirdPerson) {
-    // Vue troisième personne : caméra dans le dos (le regard avance vers
-    // -sin/-cos yaw, donc reculer = +sin/+cos), légèrement surélevée pour
-    // voir le personnage en pied ; même orientation pilotée par la souris.
-    this.camera.position.set(
-      this.position.x + Math.sin(this.yaw) * 3.2,
-      this.position.y + 0.55,
-      this.position.z + Math.cos(this.yaw) * 3.2
-    );
-  } else {
+  // Vue subjective (mire) uniquement pendant une visée avec F5 : la caméra
+  // se place dans la tête du personnage, le corps est masqué par le corps
+  // animé (voir createCharacter).
+  this.camera.thirdPerson = !(this.vueMire && this.aimant);
+  if (!this.camera.thirdPerson) {
     this.camera.position.copy(this.position);
+  } else {
+    // Vue troisième personne : caméra dans le dos (le regard avance vers
+    // -sin/-cos yaw, donc reculer = +sin/+cos). En visée, elle se rapproche
+    // et se décale vers l'épaule droite (style Ghost Recon), amorti par
+    // adsT : à hanche, dos classique ; à épaule, vue serrée décalée.
+    var t = this.adsT || 0;
+    var dist = 3.2 + (1.7 - 3.2) * t;
+    var hauteur = 0.55 + (0.32 - 0.55) * t;
+    var cote = 0.5 * t;
+    this.camera.position.set(
+      this.position.x + Math.sin(this.yaw) * dist + Math.cos(this.yaw) * cote,
+      this.position.y + hauteur,
+      this.position.z + Math.cos(this.yaw) * dist - Math.sin(this.yaw) * cote
+    );
   }
   this.camera.rotation.set(this.pitch, this.yaw, 0);
   // Barre d'endurance : largeur et couleur (rouge léger quand épuisé)
@@ -5011,6 +5037,9 @@ try {
     showInfo('Impossible de charger Three.js depuis le CDN (connexion internet requise).', true);
   } else {
     var engine = new Engine(document.getElementById('app'));
+    // Jeu en troisième personne par défaut : la vue subjective n'existe
+    // qu'en mire de visée (F5 pendant un clic droit).
+    engine.camera.thirdPerson = true;
     var world = createWorld(engine.scene, engine.renderer);
     // Le dôme de ciel suit la caméra : le joueur ne peut jamais s'en approcher.
     engine.add({ update: function () { world.skyDome.position.copy(engine.camera.position); } });
