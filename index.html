@@ -817,6 +817,13 @@ function createBlasters(engine, player) {
       // sans ce test, le changement de parent repartirait à chaque frame.
       var posee = gun && (gun.parent === holder || (osMain && gun.parent === osMain));
       if (desired !== attached || (gun && !posee)) {
+        // Détacher l'ancienne arme de où qu'elle soit (main du personnage ou
+        // caméra) : sans ce balayage, l'arme précédente resterait accrochée
+        // à l'os de la main en troisième personne et s'afficherait en
+        // doublon avec la nouvelle.
+        blasterTemplates.forEach(function (autre) {
+          if (autre && autre !== gun && autre.parent) autre.parent.remove(autre);
+        });
         while (holder.children.length) holder.remove(holder.children[0]);
         if (gun) holder.add(gun);
         attached = desired;
