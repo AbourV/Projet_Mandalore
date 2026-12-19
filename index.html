@@ -673,10 +673,16 @@ function createBlasters(engine, player) {
     }
   });
   // Détente : le clic qui capture la souris ne tire pas, la souris n'est pas
-  // encore verrouillée à ce moment.
+  // encore verrouillée à ce moment. Le clic molette bascule l'épaule de
+  // visée (droite/gauche) pour dégager la ligne de tir d'un obstacle.
   document.addEventListener('mousedown', function (e) {
     if (e.button === 0 && player.isLocked) triggerHeld = true;
     if (e.button === 2 && player.isLocked) aimingHeld = true;
+    if (e.button === 1 && player.isLocked) {
+      e.preventDefault();
+      player.epaule = -(player.epaule || 1);
+      showInfo('Visée : épaule ' + (player.epaule > 0 ? 'droite' : 'gauche') + '.');
+    }
   });
   document.addEventListener('mouseup', function (e) {
     if (e.button === 0) triggerHeld = false;
@@ -1043,7 +1049,7 @@ var MASSIFS = [
   { x: -350, z: -520, radius: 330, height: 70, freq: 0.005, seed: 707.1 }
 ];
 
-var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — Espace : sauter — C : accroupi (arme) — E : speeder — L : lampe — 1/2 : blasters — clic droit : viser — F5 : mire — Échap : libérer la souris.';
+var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — Espace : sauter — C : accroupi (arme) — E : speeder — L : lampe — 1/2 : blasters — clic droit : viser — clic molette : épaule — F5 : mire — Échap : libérer la souris.';
 var HINT_UNLOCKED = 'Cliquez sur la scène pour prendre le contrôle.';
 
 function showInfo(text, isError) {
@@ -4941,6 +4947,11 @@ function Player(camera, domElement, rockColliders) {
   this.hauteurYeux = EYE_HEIGHT;
   this.vy = 0;
   this.auSol = true;
+  // Épaule de visée : +1 droite (défaut), -1 gauche. Bascule au clic molette
+  // pour dégager la ligne de tir d'un obstacle ; coteLisse amortit le passage
+  // d'un côté à l'autre au lieu de sauter instantanément.
+  this.epaule = 1;
+  this.coteLisse = 1;
   // Spawn devant l'arche d'entrée de la nouvelle colonie : le regard plonge
   // dans le chenal vers le marché et les berges habitées.
   this.position = new THREE.Vector3(9, terrainHeight(9, -36) + EYE_HEIGHT, -36);
@@ -5064,7 +5075,10 @@ Player.prototype.update = function (delta) {
     var t = this.adsT || 0;
     var dist = 3.2 + (1.7 - 3.2) * t;
     var hauteur = 0.55 + (0.32 - 0.55) * t;
-    var cote = 0.5 * t;
+    // Décalage latéral : signé par l'épaule choisie (clic molette pour
+    // inverser), amorti pour glisser d'un côté à l'autre.
+    this.coteLisse += (this.epaule - this.coteLisse) * Math.min(1, delta * 10);
+    var cote = 0.5 * t * this.coteLisse;
     this.camera.position.set(
       this.position.x + Math.sin(this.yaw) * dist + Math.cos(this.yaw) * cote,
       this.position.y + hauteur,
