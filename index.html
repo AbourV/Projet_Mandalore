@@ -13,6 +13,9 @@
   #stamina-bar { position: fixed; bottom: 30px; left: 50%; transform: translateX(-50%); width: 220px; height: 8px; background: rgba(0,0,0,.45); border-radius: 4px; overflow: hidden; pointer-events: none; }
   #stamina-fill { height: 100%; width: 100%; background: #fff; border-radius: 4px; }
   #equip-wheel { position: fixed; top: 50%; left: 50%; width: 400px; height: 400px; margin: -200px 0 0 -200px; border-radius: 50%; background: rgba(24,21,18,.82); display: none; pointer-events: none; }
+  /* Viseurs d'armes : un motif SVG par blaster, centré à l'écran. */
+  .reticle { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); display: none; pointer-events: none; filter: drop-shadow(0 0 2px rgba(0,0,0,.85)); }
+  .reticle line, .reticle rect { stroke: #fff; fill: #fff; stroke-width: 7; stroke-linecap: round; }
   #equip-wheel.open { display: block; }
   .equip-divider { position: absolute; top: 0; left: 50%; width: 2px; height: 100%; margin-left: -1px; background: rgba(255,255,255,.08); }
   .equip-slot { position: absolute; top: 50%; left: 50%; width: 88px; height: 88px; margin: -44px 0 0 -44px; border-radius: 12px; background: rgba(255,255,255,.06); text-align: center; }
@@ -63,6 +66,20 @@
 </div>
 <div id="stamina-bar"><div id="stamina-fill"></div></div>
 <div id="equip-wheel"></div>
+<!-- Viseurs d'armes : un motif par blaster, affiché au centre de l'écran
+     quand l'arme correspondante est équipée (T pour le fusil MN, triangle
+     pour le compact). Masqués par défaut, pilotés par createBlasters. -->
+<div id="reticle-mn" class="reticle"><svg width="72" height="72" viewBox="0 0 96 96">
+  <line x1="12" y1="24" x2="40" y2="24" />
+  <line x1="56" y1="24" x2="84" y2="24" />
+  <line x1="48" y1="34" x2="48" y2="82" />
+</svg></div>
+<div id="reticle-compact" class="reticle"><svg width="72" height="72" viewBox="0 0 96 96">
+  <line x1="48" y1="8" x2="48" y2="34" />
+  <line x1="22" y1="68" x2="36" y2="57" />
+  <line x1="74" y1="68" x2="60" y2="57" />
+  <rect x="44.5" y="44.5" width="7" height="7" />
+</svg></div>
 <div id="minimap">
   <div id="minimap-ring"><span class="n">N</span><span class="e">E</span><span class="s">S</span><span class="w">O</span></div>
   <div id="minimap-disc"><canvas id="minimap-canvas" width="288" height="288"></canvas></div>
@@ -181,6 +198,7 @@ new THREE.GLTFLoader().load('assets/star_wars_speeder_bike_lowpoly.glb', functio
 var BLASTER_SPECS = [
   {
     file: 'assets/fusil_mn_nevarro.glb', name: 'Fusil MN', key: 'Digit1',
+    reticleId: 'reticle-mn',
     scale: 0.85, viewPos: [0.3, -0.27, -0.34], adsZ: -0.36, adsFov: 42,
     // Calage dans la main droite du personnage (3e personne) : handScale est
     // l'échelle du modèle (indépendante de celle de l'os), handRot oriente le
@@ -198,6 +216,7 @@ var BLASTER_SPECS = [
   },
   {
     file: 'assets/fusil_compact_nevarro.glb', name: 'Blaster compact', key: 'Digit2',
+    reticleId: 'reticle-compact',
     scale: 0.72, viewPos: [0.27, -0.25, -0.3], adsZ: -0.28, adsFov: 50,
     // Calage main droite : même principe que le fusil MN, à sa petite échelle.
     handScale: 1.2, handRot: [1.404, 0.43, -1.298], grip: [0, -0.06, 0.15],
@@ -679,6 +698,8 @@ function createBlasters(engine, player) {
   var kickRise = 0;    // bascule du canon vers le haut pendant le recul
   var swayClock = 0;
   var audio = null;
+  // Viseurs HUD (un SVG par arme) : récupérés à la demande et gardés en cache.
+  var reticuleEls = [];
   // Sélection par touches numériques.
   document.addEventListener('keydown', function (e) {
     for (var i = 0; i < BLASTER_SPECS.length; i++) {
@@ -870,6 +891,12 @@ function createBlasters(engine, player) {
       player.aimant = aiming;
       player.aimingHeld = aimingHeld;
       player.adsT = adsT;
+      // Viseur écran : motif propre à l'arme équipée, masqué à mains nues et
+      // en vue mire où les organes de visée 3D prennent le relais au centre.
+      BLASTER_SPECS.forEach(function (s, i) {
+        var el = reticuleEls[i] || (reticuleEls[i] = document.getElementById(s.reticleId));
+        if (el) el.style.display = (i === attached && !(player.vueMire && aiming)) ? 'block' : 'none';
+      });
       // Relâcher le clic droit ramène toujours à la vue d'épaule : on ne
       // laisse jamais la mire active sans visée.
       if (!aiming) player.vueMire = false;
@@ -5051,7 +5078,8 @@ Player.prototype.update = function (delta) {
   var solY = terrainHeight(this.position.x, this.position.z) + this.hauteurYeux;
   // Saut : impulsion à l'appui d'Espace au sol, balistique simple ensuite ;
   // la retombée rattrape le joueur quand il repasse sous le niveau du sol.
-  if (this.auSol && this.keys['Space'] && !bloque) {
+  // Interdit accroupi : pas de petit bond sur place qui casserait la pose.
+  if (this.auSol && this.keys['Space'] && !bloque && !this.accroupi) {
     this.vy = SAUT_IMPULSION;
     this.auSol = false;
   }
