@@ -16,6 +16,10 @@
   /* Viseurs d'armes : un motif SVG par blaster, centré à l'écran. */
   .reticle { position: fixed; top: 50%; left: 50%; transform: translate(-50%, -50%); display: none; pointer-events: none; filter: drop-shadow(0 0 2px rgba(0,0,0,.85)); }
   .reticle line, .reticle rect { stroke: #fff; fill: #fff; stroke-width: 4.5; stroke-linecap: round; }
+  /* Fusil MN : le point de visée est le centre de l'écart entre les deux
+     barres horizontales (au-dessus du fût du T), situé ~9 px au-dessus du
+     centre du SVG : on descend le motif pour le caler sur le centre écran. */
+  #reticle-mn { transform: translate(-50%, calc(-50% + 9px)); }
   #equip-wheel.open { display: block; }
   .equip-divider { position: absolute; top: 0; left: 50%; width: 2px; height: 100%; margin-left: -1px; background: rgba(255,255,255,.08); }
   .equip-slot { position: absolute; top: 50%; left: 50%; width: 88px; height: 88px; margin: -44px 0 0 -44px; border-radius: 12px; background: rgba(255,255,255,.06); text-align: center; }
