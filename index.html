@@ -176,6 +176,11 @@ var BLASTER_SPECS = [
   {
     file: 'assets/fusil_mn_nevarro.glb', name: 'Fusil MN', key: 'Digit1',
     scale: 0.85, viewPos: [0.3, -0.27, -0.34], adsZ: -0.36, adsFov: 42,
+    // Calage dans la main droite du personnage (3e personne) : handScale est
+    // l'échelle du modèle (indépendante de celle de l'os), handRot oriente le
+    // canon vers l'avant (mesuré sur la pose idle du pack armé), grip est le
+    // point de poignée (repère du modèle) qui vient se loger dans la main.
+    handScale: 1.2, handRot: [1.404, 0.43, -1.298], grip: [0, -0.06, 0.15],
     // Le boîtier de culasse dépasse la ligne de mire du voyant : on abaisse
     // l'arme en visée pour que les parties proches quittent le champ, l'anneau
     // (loin) restant au centre.
@@ -188,6 +193,8 @@ var BLASTER_SPECS = [
   {
     file: 'assets/fusil_compact_nevarro.glb', name: 'Blaster compact', key: 'Digit2',
     scale: 0.72, viewPos: [0.27, -0.25, -0.3], adsZ: -0.28, adsFov: 50,
+    // Calage main droite : même principe que le fusil MN, à sa petite échelle.
+    handScale: 1.2, handRot: [1.404, 0.43, -1.298], grip: [0, -0.06, 0.15],
     fireInterval: 0.13, auto: true, spread: 0.02, kick: 0.005,
     boltColor: 0xffa040, boltRadius: 0.032, tracerLife: 0.08,
     // Recul de la SMG : poussée vers l'arrière dominante, le canon bascule
@@ -303,6 +310,8 @@ function createCharacter(engine, player) {
   var dosCible = false;    // état dos visé par le virage en cours
   var headMeshes = [];     // mesh du casque, masqués en vue subjective
   var prevX = null, prevZ = null;
+  var idleCourant = 'Idle'; // clip d'inactivité courant (mains nues ou armé)
+  var mix = [];            // mélange diagonal mains nues : { nom, act, cible, w }
 
   // Enchaîne un clip en fondu depuis celui en cours. Un clip interrompu
   // (fondé en sortie, pondération nulle) est repris depuis son début. La
@@ -312,6 +321,12 @@ function createCharacter(engine, player) {
     if (fade === undefined) fade = FADE;
     var next = actions[name];
     if (!next) return;
+    // Sortie d'un mélange diagonal : le clip qui enchaîne quitte le mélange
+    // (il reprend la main tel quel), les autres fondent en sortie.
+    for (var mi = 0; mi < mix.length; mi++) {
+      if (mix[mi].nom === name) { mix.splice(mi, 1); mi--; }
+      else mix[mi].cible = 0;
+    }
     if (currentName === name && next.getEffectiveWeight() > 0.05) return;
     next.reset();
     next.setEffectiveTimeScale(1).setEffectiveWeight(1);
@@ -326,6 +341,45 @@ function createCharacter(engine, player) {
       if (currentName && actions[currentName]) actions[currentName].stop();
     }
     currentName = name;
+  }
+
+  // Mélange diagonal à mains nues : le pack de locomotion n'a pas de clip de
+  // diagonale, on superpose la marche et le pas latéral avec des poids au
+  // prorata des composantes avant et latérale de la direction. Tant qu'un
+  // mélange est actif, currentName est vide : play() reprend la main dès
+  // qu'on en sort, et les poids glissent vers leur cible à chaque frame.
+  function jouerMix(entrees) {
+    // Les clips du mélange précédent qui ne servent plus fondent en sortie.
+    for (var i = 0; i < mix.length; i++) {
+      var garde = false;
+      for (var j = 0; j < entrees.length; j++) {
+        if (entrees[j].nom === mix[i].nom) { garde = true; break; }
+      }
+      if (!garde) mix[i].cible = 0;
+    }
+    for (var k = 0; k < entrees.length; k++) {
+      var act = actions[entrees[k].nom];
+      if (!act) continue;
+      var trouve = null;
+      for (var l = 0; l < mix.length; l++) {
+        if (mix[l].nom === entrees[k].nom) { trouve = mix[l]; break; }
+      }
+      if (!trouve) {
+        // Un clip déjà en lecture est adopté tel quel (phase conservée) ;
+        // sinon il démarre au poids nul et monte en fondu.
+        trouve = { nom: entrees[k].nom, act: act, cible: entrees[k].poids, w: 0 };
+        if (act.isRunning()) {
+          trouve.w = act.getEffectiveWeight();
+        } else {
+          act.reset().play();
+          act.setEffectiveWeight(0);
+        }
+        mix.push(trouve);
+      } else {
+        trouve.cible = entrees[k].poids;
+      }
+    }
+    currentName = null;
   }
 
   // Charge le corps avec les clips du pack de locomotion ; l'Idle démarre
@@ -359,10 +413,17 @@ function createCharacter(engine, player) {
         dos = dosCible;
         turning = false;
         body.rotation.y = player.yaw + (dos ? 0 : Math.PI);
-        play(moving ? 'Walking' : 'Idle', 0);
+        play(moving ? clipMarche : idleCourant, 0);
       }
     });
     play('Idle');
+    // Os de la main droite : le contrôleur des blasters y accroche l'arme en
+    // vue troisième personne ; les clips du pack armé placent la main, l'arme
+    // suit l'os. Three.js retire les deux-points des noms Mixamo à l'import
+    // (mixamorig:RightHand devient mixamorigRightHand) : test par suffixe.
+    model.traverse(function (o) {
+      if (o.isBone && /RightHand$/.test(o.name)) player.osMain = o;
+    });
     // Tête invisible en vue subjective : la caméra est dedans et le casque
     // masquerait tout l'écran. On masque les mesh liés majoritairement à l'os
     // de tête (flag visible, fiable) sans jamais modifier l'os lui-même :
@@ -454,8 +515,24 @@ function createCharacter(engine, player) {
       // Sprint partagé avec le contrôleur : Maj, sauf épuisé ou sans endurance.
       var sprinting = (player.keys['ShiftLeft'] || player.keys['ShiftRight']) &&
           !player.exhausted && player.stamina > 0;
+      // État armé : le contrôleur des blasters expose l'arme équipée
+      // (player.arme >= 0) et la visée en cours (player.aimant). Le pack
+      // armé couvre nativement les huit directions en marche et en sprint,
+      // pas besoin de mélange.
+      var armee = player.arme >= 0;
+      idleCourant = 'Idle';
       clipMarche = 'Walking';
-      if (forward === 0 && strafe !== 0) {
+      if (armee) {
+        if (forward === 0 && strafe === 0) {
+          idleCourant = player.aimant ? 'ArmeIdleVisee' : 'ArmeIdle';
+        } else {
+          var dirArme;
+          if (forward > 0) dirArme = strafeRel > 0 ? 'AvDroite' : strafeRel < 0 ? 'AvGauche' : 'Avant';
+          else if (forward < 0) dirArme = strafeRel > 0 ? 'ArDroite' : strafeRel < 0 ? 'ArGauche' : 'Arriere';
+          else dirArme = strafeRel > 0 ? 'Droite' : 'Gauche';
+          clipMarche = (sprinting ? 'ArmeSprint' : 'ArmeMarche') + dirArme;
+        }
+      } else if (forward === 0 && strafe !== 0) {
         // Pas latéral quand seul Q/D est pressé (le pack n'a pas de course
         // latérale : le sprint latéral garde le pas de marche).
         clipMarche = strafeRel > 0 ? 'StrafeRight' : 'StrafeLeft';
@@ -486,23 +563,50 @@ function createCharacter(engine, player) {
       var isMoving = moving ? speed > 0.2 : speed > 0.5;
       if (!turning) {
         if (isMoving) {
-          if (!moving) {
-            // Départ de l'immobile : fondu direct vers le clip courant (le
-            // pack n'a pas de clip de démarrage dédié).
-            play(clipMarche);
-          } else if (currentName !== clipMarche) {
-            // Changement de direction ou d'allure en mouvement : fondu direct
-            // entre les clips de locomotion.
-            play(clipMarche);
+          if (!armee && forward !== 0 && strafe !== 0) {
+            // Diagonale à mains nues : pas de clip dédié dans le pack, on
+            // superpose la marche et le pas latéral au prorata des deux
+            // composantes de la direction.
+            var total = Math.abs(forward) + Math.abs(strafe);
+            jouerMix([
+              { nom: 'Walking', poids: Math.abs(forward) / total },
+              { nom: strafeRel > 0 ? 'StrafeRight' : 'StrafeLeft', poids: Math.abs(strafe) / total }
+            ]);
+          } else {
+            if (!moving) {
+              // Départ de l'immobile : fondu direct vers le clip courant (le
+              // pack n'a pas de clip de démarrage dédié).
+              play(clipMarche);
+            } else if (currentName !== clipMarche) {
+              // Changement de direction ou d'allure en mouvement : fondu direct
+              // entre les clips de locomotion.
+              play(clipMarche);
+            }
           }
         } else {
-          play('Idle');
+          play(idleCourant);
         }
       }
       moving = isMoving;
+      // Résorption douce des poids du mélange diagonal (entrée, sortie et
+      // rééquilibrage entre marche et pas latéral) ; un clip dont le poids
+      // est retombé à zéro est coupé net.
+      for (var x = mix.length - 1; x >= 0; x--) {
+        var mx = mix[x];
+        mx.w += (mx.cible - mx.w) * Math.min(1, delta * 9);
+        mx.act.setEffectiveWeight(mx.w);
+        if (mx.cible === 0 && mx.w < 0.05) {
+          mx.act.stop();
+          mx.act.setEffectiveWeight(0);
+          mix.splice(x, 1);
+        }
+      }
       // Vitesse de lecture calée sur la vitesse réelle du joueur et le clip
-      // courant, pour limiter le glissement des pieds.
-      var clipSpeed = currentName === 'Running' ? RUN_CLIP_SPEED : CLIP_SPEED;
+      // courant, pour limiter le glissement des pieds. Les clips de sprint
+      // armé déroulent à l'allure de la course.
+      var course = currentName === 'Running' ||
+        (currentName !== null && currentName.lastIndexOf('ArmeSprint', 0) === 0);
+      var clipSpeed = course ? RUN_CLIP_SPEED : CLIP_SPEED;
       mixer.timeScale = isMoving ? Math.min(2.2, Math.max(0.7, speed / clipSpeed)) : 1;
       mixer.update(delta);
     }
@@ -525,6 +629,9 @@ function createBlasters(engine, player) {
   raycaster.camera = engine.camera;
   var desired = -1;   // arme demandée par les touches
   var attached = -2;  // arme effectivement accrochée à la vue
+  // Exposé au personnage dès la création : l'état armé pilote le choix des
+  // clips (pack rifle) avant même que le premier modèle soit accroché.
+  player.arme = -1;
   var triggerHeld = false;
   var aimingHeld = false;
   var adsT = 0;       // progression de la visée (0 hanche, 1 épaule)
@@ -623,7 +730,10 @@ function createBlasters(engine, player) {
   var scorchCursor = 0;
   // Départ du bolt : extrémité avant du modèle en main, recalée en monde.
   function muzzleWorld(spec, gun) {
-    engine.camera.updateMatrixWorld(true);
+    // L'arme peut pendre à l'os de la main du personnage (3e personne) et
+    // non plus à la caméra : seule une mise à jour de toute la scène garantit
+    // une matrice monde à jour du modèle réellement visible.
+    engine.scene.updateMatrixWorld(true);
     return gun.localToWorld(new THREE.Vector3(0, 0, -spec.halfLength));
   }
   // Tir : rayon caméra → décor, bolt du canon au point touché, éclat, recul.
@@ -695,7 +805,11 @@ function createBlasters(engine, player) {
       // Accroche de l'arme demandée dès que son modèle est chargé.
       var spec = desired >= 0 ? BLASTER_SPECS[desired] : null;
       var gun = desired >= 0 ? blasterTemplates[desired] : null;
-      if (desired !== attached || (gun && holder.children[0] !== gun)) {
+      var osMain = player.osMain;
+      // L'arme est déjà en place (vue subjective ou main du personnage) :
+      // sans ce test, le changement de parent repartirait à chaque frame.
+      var posee = gun && (gun.parent === holder || (osMain && gun.parent === osMain));
+      if (desired !== attached || (gun && !posee)) {
         while (holder.children.length) holder.remove(holder.children[0]);
         if (gun) holder.add(gun);
         attached = desired;
@@ -704,6 +818,10 @@ function createBlasters(engine, player) {
       // Visée épaule : le clic droit cale la mire au centre de l'écran (FOV
       // resserré, balancement et dispersion réduits). Transition amortie.
       var aiming = aimingHeld && !!gun;
+      // État armé et visée exposés au personnage : il enchaîne les clips du
+      // pack rifle et passe à l'idle de visée quand on vise (3e personne).
+      player.arme = attached;
+      player.aimant = aiming;
       adsT += ((aiming ? 1 : 0) - adsT) * Math.min(1, delta * 10);
       blasterLookScale = 1 - adsT * 0.45;
       var targetFov = baseFov;
@@ -737,12 +855,42 @@ function createBlasters(engine, player) {
           hipZ + (spec.adsZ - hipZ) * adsT + holderKick
         );
       }
+      // Troisième personne : l'arme quitte la vue subjective pour la main
+      // droite du personnage, calée au repère de l'os (échelle, position et
+      // rotation propres à chaque arme). Les os Mixamo portent une échelle
+      // héritée de 0,01 (rig en centimètres) : le skinning la compense pour
+      // les vertices, pas pour un objet accroché à l'os — on la divise
+      // explicitement. Retour en vue subjective : l'arme reprend sa place
+      // devant la caméra, à son échelle de vue.
+      if (gun && osMain && engine.camera.thirdPerson) {
+        if (gun.parent !== osMain) {
+          holder.remove(gun);
+          osMain.add(gun);
+          var echelleOs = osMain.getWorldScale(new THREE.Vector3()).x || 1;
+          gun.scale.setScalar((spec.handScale || 1.2) / echelleOs);
+          gun.quaternion.setFromEuler(new THREE.Euler(spec.handRot[0], spec.handRot[1], spec.handRot[2]));
+          // La poignée (point exprimé dans le repère du modèle d'arme) vient
+          // se loger dans la main : on recule le modèle d'autant.
+          gun.position.set(0, 0, 0);
+          if (spec.grip) {
+            var poignee = new THREE.Vector3().fromArray(spec.grip).multiplyScalar(gun.scale.x);
+            gun.position.copy(poignee).applyQuaternion(gun.quaternion).multiplyScalar(-1);
+          }
+        }
+      } else if (gun && !engine.camera.thirdPerson && gun.parent !== holder) {
+        holder.add(gun);
+        gun.scale.setScalar(1);
+        gun.position.set(0, 0, 0);
+        gun.rotation.set(0, 0, 0);
+      }
       // Tir : rafale tant que le clic est tenu (compact), coup par coup sinon.
+      // L'arme peut être dans la vue subjective ou dans la main du
+      // personnage : le départ du bolt suit le modèle réellement visible.
       var wantFire = triggerHeld && player.isLocked && gun &&
-        holder.children.length > 0 && cooldown === 0 &&
-        (spec.auto || !prevTrigger);
+        (holder.children.length > 0 || (osMain && gun.parent === osMain)) &&
+        cooldown === 0 && (spec.auto || !prevTrigger);
       if (wantFire) {
-        fire(spec, holder.children[0]);
+        fire(spec, gun);
         cooldown = spec.fireInterval;
       }
       prevTrigger = triggerHeld;
