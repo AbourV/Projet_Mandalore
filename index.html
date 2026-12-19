@@ -89,8 +89,14 @@
 // Hauteur des yeux du joueur : calée sur la taille du corps animé
 // (~2,2 m après mise à l'échelle), à ~91 % de sa hauteur comme un humain.
 var EYE_HEIGHT = 2.04;
+// Accroupi (armes équipées) : yeux abaissés et marche lente et discrète.
+var EYE_HEIGHT_ACCROUPI = 1.45;
 var WALK_SPEED = 4;
+var WALK_SPEED_ACCROUPI = 1.8;
 var SPRINT_SPEED = 6;
+// Saut : gravité et impulsion verticale (m/s² et m/s).
+var GRAVITE = 22;
+var SAUT_IMPULSION = 7.5;
 // Endurance de sprint : barre vidée en 4 s de sprint, rechargée en 7 s.
 var STAMINA_DRAIN_TIME = 4;
 var STAMINA_REGEN_TIME = 7;
@@ -294,6 +300,7 @@ function createCharacter(engine, player) {
                             // timeScale de la course en découle pour limiter
                             // le glissement des pieds en sprint (suit aussi
                             // BODY_SCALE)
+  var CLIP_SPEED_ACCROUPI = 2.2; // vitesse naturelle des clips de marche accroupie
   var body = new THREE.Group();
   // Le modèle regarde +Z au repos alors que le joueur regarde -Z à yaw nul.
   body.rotation.y = Math.PI;
@@ -311,6 +318,8 @@ function createCharacter(engine, player) {
   var headMeshes = [];     // mesh du casque, masqués en vue subjective
   var prevX = null, prevZ = null;
   var idleCourant = 'Idle'; // clip d'inactivité courant (mains nues ou armé)
+  var auSolPrec = true;    // état au sol du joueur à la frame précédente
+  var atterrissage = 0;    // temps restant du clip d'atterrissage après une retombée
   var mix = [];            // mélange diagonal mains nues : { nom, act, cible, w }
 
   // Enchaîne un clip en fondu depuis celui en cours. Un clip interrompu
@@ -499,7 +508,7 @@ function createCharacter(engine, player) {
       // Corps masqué en vue subjective (mire) : la caméra est dans le
       // personnage, le voir de l'intérieur boucherait l'écran.
       body.visible = engine.camera.thirdPerson && speed < 12;
-      body.position.set(player.position.x, player.position.y - EYE_HEIGHT, player.position.z);
+      body.position.set(player.position.x, player.position.y - player.hauteurYeux, player.position.z);
       // Orientation du corps : face au regard par défaut, mais retournée de
       // 180° après un demi-tour (S) tant que le personnage reste « dos ».
       body.rotation.y = player.yaw + (dos ? 0 : Math.PI);
@@ -526,17 +535,24 @@ function createCharacter(engine, player) {
       // armé couvre nativement les huit directions en marche et en sprint,
       // pas besoin de mélange.
       var armee = player.arme >= 0;
+      // Accroupi : idle et marche du pack accroupi (armes équipées
+      // seulement), visée comprise ; pas de sprint accroupi.
+      var acc = armee && player.accroupi;
       idleCourant = 'Idle';
       clipMarche = 'Walking';
       if (armee) {
         if (forward === 0 && strafe === 0) {
-          idleCourant = player.aimant ? 'ArmeIdleVisee' : 'ArmeIdle';
+          idleCourant = player.aimant
+            ? (acc ? 'ArmeAccroupiVisee' : 'ArmeIdleVisee')
+            : (acc ? 'ArmeAccroupi' : 'ArmeIdle');
         } else {
           var dirArme;
           if (forward > 0) dirArme = strafeRel > 0 ? 'AvDroite' : strafeRel < 0 ? 'AvGauche' : 'Avant';
           else if (forward < 0) dirArme = strafeRel > 0 ? 'ArDroite' : strafeRel < 0 ? 'ArGauche' : 'Arriere';
           else dirArme = strafeRel > 0 ? 'Droite' : 'Gauche';
-          clipMarche = (sprinting ? 'ArmeSprint' : 'ArmeMarche') + dirArme;
+          clipMarche = acc
+            ? 'ArmeAccroupiMarche' + dirArme
+            : (sprinting ? 'ArmeSprint' : 'ArmeMarche') + dirArme;
         }
       } else if (forward === 0 && strafe !== 0) {
         // Pas latéral quand seul Q/D est pressé (le pack n'a pas de course
@@ -567,7 +583,18 @@ function createCharacter(engine, player) {
       // ne s'arrête, sinon une vitesse qui flirte avec le seuil fait
       // scintiller les transitions entre les clips.
       var isMoving = moving ? speed > 0.2 : speed > 0.5;
-      if (!turning) {
+      // Retombée d'un saut : le clip d'atterrissage encaisse l'impact avant
+      // que la machine normale ne reprenne (mains nues : retour direct).
+      if (player.auSol && !auSolPrec) atterrissage = armee ? 0.45 : 0;
+      auSolPrec = player.auSol;
+      if (atterrissage > 0) atterrissage -= delta;
+      // Phase aérienne : montée pendant l'ascension, vol pendant la chute ;
+      // à mains nues, le Jump unique boucle sur toute la durée du saut.
+      if (!turning && !player.auSol) {
+        play(armee ? (player.vy > 0 ? 'ArmeSautMontee' : 'ArmeSautVol') : 'Jump');
+      } else if (!turning && atterrissage > 0) {
+        play('ArmeSautChute');
+      } else if (!turning) {
         if (isMoving) {
           if (!armee && forward !== 0 && strafe !== 0) {
             // Diagonale à mains nues : pas de clip dédié dans le pack, on
@@ -612,7 +639,10 @@ function createCharacter(engine, player) {
       // armé déroulent à l'allure de la course.
       var course = currentName === 'Running' ||
         (currentName !== null && currentName.lastIndexOf('ArmeSprint', 0) === 0);
-      var clipSpeed = course ? RUN_CLIP_SPEED : CLIP_SPEED;
+      // Les clips accroupis couvrent une foulée bien plus courte : base de
+      // vitesse dédiée pour limiter le glissement des pieds à petite allure.
+      var accroupi = currentName !== null && currentName.lastIndexOf('ArmeAccroupi', 0) === 0;
+      var clipSpeed = course ? RUN_CLIP_SPEED : (accroupi ? CLIP_SPEED_ACCROUPI : CLIP_SPEED);
       mixer.timeScale = isMoving ? Math.min(2.2, Math.max(0.7, speed / clipSpeed)) : 1;
       mixer.update(delta);
     }
@@ -1022,7 +1052,7 @@ var MASSIFS = [
   { x: -350, z: -520, radius: 330, height: 70, freq: 0.005, seed: 707.1 }
 ];
 
-var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — E : speeder — L : lampe — 1/2 : blasters — clic droit : viser — Échap : libérer la souris.';
+var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — Espace : sauter — C : accroupi (arme) — E : speeder — L : lampe — 1/2 : blasters — clic droit : viser — F5 : mire — Échap : libérer la souris.';
 var HINT_UNLOCKED = 'Cliquez sur la scène pour prendre le contrôle.';
 
 function showInfo(text, isError) {
@@ -4913,6 +4943,13 @@ function Player(camera, domElement, rockColliders) {
   this.exhausted = false;
   this.staminaShown = -1;
   this.exhaustedShown = null;
+  // Accroupi (C, armes équipées seulement) : la hauteur d'yeux est amortie
+  // pour que caméra et corps descendent ensemble. Saut : vitesse verticale
+  // et état au sol pour la petite balistique de la retombée.
+  this.accroupi = false;
+  this.hauteurYeux = EYE_HEIGHT;
+  this.vy = 0;
+  this.auSol = true;
   // Spawn devant l'arche d'entrée de la nouvelle colonie : le regard plonge
   // dans le chenal vers le marché et les berges habitées.
   this.position = new THREE.Vector3(9, terrainHeight(9, -36) + EYE_HEIGHT, -36);
@@ -4937,7 +4974,19 @@ function Player(camera, domElement, rockColliders) {
     // à cheval sur le speeder (voir createSpeederRide).
     self.lastLookTime = performance.now();
   });
-  window.addEventListener('keydown', function (e) { self.keys[e.code] = true; });
+  window.addEventListener('keydown', function (e) {
+    self.keys[e.code] = true;
+    // Accroupissement sur C : réservé aux armes équipées (le pack n'a que
+    // des clips accroupis armés) et impossible à bord d'un speeder.
+    if (e.code !== 'KeyC' || !self.isLocked) return;
+    if (self.riding) { self.accroupi = false; return; }
+    if (!(self.arme >= 0)) {
+      showInfo('Accroupi (C) : nécessite une arme équipée (touches 1 ou 2).');
+      return;
+    }
+    self.accroupi = !self.accroupi;
+    showInfo(self.accroupi ? 'Accroupi — déplacement lent et discret.' : 'Debout.');
+  });
   window.addEventListener('keyup', function (e) { self.keys[e.code] = false; });
   window.addEventListener('blur', function () { self.keys = {}; });
 }
@@ -4965,12 +5014,12 @@ Player.prototype.update = function (delta) {
   // l'effort et se recharge dès qu'on cesse de sprinter, même à l'arrêt.
   // Quand elle tombe à zéro, le joueur est épuisé : plus de sprint du tout
   // tant que la barre n'est pas revenue à 100 % (anti-scintillement).
-  var wantsSprint = !bloque && (this.keys['ShiftLeft'] || this.keys['ShiftRight']) && (forwardInput !== 0 || strafeInput !== 0);
+  var wantsSprint = !bloque && !this.accroupi && (this.keys['ShiftLeft'] || this.keys['ShiftRight']) && (forwardInput !== 0 || strafeInput !== 0);
   var sprinting = wantsSprint && !this.exhausted && this.stamina > 0;
   this.stamina = Math.max(0, Math.min(1, this.stamina + (sprinting ? -delta / STAMINA_DRAIN_TIME : delta / STAMINA_REGEN_TIME)));
   if (this.stamina <= 0) this.exhausted = true;
   else if (this.exhausted && this.stamina >= 1) this.exhausted = false;
-  var speed = sprinting ? SPRINT_SPEED : WALK_SPEED;
+  var speed = this.accroupi ? WALK_SPEED_ACCROUPI : (sprinting ? SPRINT_SPEED : WALK_SPEED);
   if ((forwardInput !== 0 || strafeInput !== 0) && !bloque) {
     var sinYaw = Math.sin(this.yaw);
     var cosYaw = Math.cos(this.yaw);
@@ -4995,8 +5044,28 @@ Player.prototype.update = function (delta) {
       this.position.z = rock.z + (rdz / dist) * minDist;
     }
   }
-  var targetY = terrainHeight(this.position.x, this.position.z) + EYE_HEIGHT;
-  this.position.y += (targetY - this.position.y) * Math.min(1, delta * 10);
+  // Hauteur d'yeux amortie (debout/accroupi) : la caméra glisse vers sa
+  // cible, le corps suit la même valeur pour rester posé sur le sol.
+  var yeuxCible = this.accroupi ? EYE_HEIGHT_ACCROUPI : EYE_HEIGHT;
+  this.hauteurYeux += (yeuxCible - this.hauteurYeux) * Math.min(1, delta * 10);
+  var solY = terrainHeight(this.position.x, this.position.z) + this.hauteurYeux;
+  // Saut : impulsion à l'appui d'Espace au sol, balistique simple ensuite ;
+  // la retombée rattrape le joueur quand il repasse sous le niveau du sol.
+  if (this.auSol && this.keys['Space'] && !bloque) {
+    this.vy = SAUT_IMPULSION;
+    this.auSol = false;
+  }
+  if (!this.auSol) {
+    this.vy -= GRAVITE * delta;
+    this.position.y += this.vy * delta;
+    if (this.vy <= 0 && this.position.y <= solY) {
+      this.position.y = solY;
+      this.vy = 0;
+      this.auSol = true;
+    }
+  } else {
+    this.position.y += (solY - this.position.y) * Math.min(1, delta * 10);
+  }
   // Vue subjective (mire) uniquement pendant une visée avec F5 : la caméra
   // se place dans la tête du personnage, le corps est masqué par le corps
   // animé (voir createCharacter).
@@ -5032,7 +5101,7 @@ Player.prototype.update = function (delta) {
   }
   if (this.isLocked) {
     var p = this.camera.position;
-    showInfo(HINT_LOCKED + ' — position : x ' + p.x.toFixed(1) + ' · z ' + p.z.toFixed(1) + ' · altitude ' + (p.y - EYE_HEIGHT).toFixed(1));
+    showInfo(HINT_LOCKED + ' — position : x ' + p.x.toFixed(1) + ' · z ' + p.z.toFixed(1) + ' · altitude ' + (p.y - this.hauteurYeux).toFixed(1));
   }
 };
 
