@@ -346,19 +346,24 @@ var BLASTER_SPECS = [
     reticleId: 'reticle-revolver',
     // Revolver lourd : coup par coup lent mais précis, bolt jaune épais,
     // fort recul de bascule (canon qui se lève au départ du coup).
-    // Modèle source très grand (~2000 unités de long, 1,25 m une fois à
-    // l'échelle 0,0006) : échelle réduite pour revenir à la taille réelle
-    // d'un revolver (~0,42 m), entre le compact et le fusil.
-    // Le GLB est couché sur le flanc (canon le long de +X, haut vers +Z) :
-    // double rotation pour le redresser canon vers -Z, haut vers +Y.
-    scale: 0.0002, modelRot: [0, Math.PI / 2, Math.PI / 2], modelRotOrder: 'ZYX',
-    // Mire F5 : reculée juste assez pour que la culasse (~0,21 m) reste
-    // devant le plan proche de la caméra.
-    viewPos: [0.28, -0.26, -0.45], adsZ: -0.4, adsFov: 46,
-    // Calage main droite : même pose que les deux autres armes (même main).
-    // Grip recalé sur la poignée du revolver (arrière-bas du modèle redressé,
-    // à l'échelle 0,0002).
-    handScale: 1.2, handRot: [1.404, 0.43, -1.298], grip: [0, -0.08, 0.15],
+    // Modèle source très grand (~2080 unités de long) : échelle ramenée à la
+    // taille réelle du Dan Wesson (~0,32 m), calée sur les bbox mesurées des
+    // deux autres armes. Le GLB est couché sur le flanc (canon le long de +X,
+    // haut vers -Z, poignée vers +Z) : rotation ZYX qui amène le canon vers
+    // -Z, le haut vers +Y et la poignée vers le bas.
+    scale: 0.000155, modelRot: [0, Math.PI / 2, Math.PI / 2], modelRotOrder: 'ZYX',
+    // Vue hanche : la poignée mesurée ([0, -0.06, 0.05] une fois normalisée)
+    // vient se loger au point d'ancrage main des autres armes, l'arrière du
+    // récepteur restant devant le plan proche (0,1 m) de la caméra.
+    viewPos: [0.28, -0.26, -0.28], adsZ: -0.37, adsFov: 46,
+    // Mire : pas de matériau « voyant » sur ce modèle, la ligne de tir passe
+    // par le haut du pontet ; trim pour poser le guidon au centre écran.
+    adsYTrim: -0.012,
+    // Calage main droite : mesuré sur le cycle PistoletIdle du pack pistolet
+    // (canon -Z aligné sur la direction poignet -> index, haut de l'arme vers
+    // le +Y monde ; moyenne sur 30 échantillons, écart max 0,9°).
+    // Grip = point de poignée mesuré sur le modèle redressé (échelle 0,000155).
+    handScale: 1.2, handRot: [1.5708, 0, -1.4482], grip: [0, -0.06, 0.05],
     fireInterval: 0.6, auto: false, spread: 0.004, kick: 0.012,
     boltColor: 0xffc84a, boltRadius: 0.045, tracerLife: 0.12,
     gunKick: 0.1, impactSize: 0.7,
@@ -554,6 +559,23 @@ function createCharacter(engine, player) {
   // Charge le corps avec les clips du pack de locomotion ; l'Idle démarre
   // dès le chargement.
   var loader = new THREE.GLTFLoader();
+  var clipsPistolet = null; // animations du pack pistolet en attente du mixer
+  // Enregistre les clips pistolet sur le mixer du corps : le GLB pistolet ne
+  // contient que le squelette et les animations, les pistes se lient par nom
+  // d'os (mixamorig*) au modèle k9_pack, même rig Mixamo que le pack fusil.
+  function enregistrerPistolet() {
+    if (!mixer || !clipsPistolet) return;
+    for (var i = 0; i < clipsPistolet.length; i++) {
+      actions[clipsPistolet[i].name] = mixer.clipAction(clipsPistolet[i]);
+    }
+  }
+  new THREE.GLTFLoader().load('assets/k9_pistolet.glb', function (gltf) {
+    clipsPistolet = gltf.animations;
+    enregistrerPistolet();
+  }, undefined, function () {
+    // Échec : le revolver jouera les clips du pack fusil en attendant.
+    clipsPistolet = null;
+  });
   loader.load('assets/k9_pack.glb', function (gltf) {
     model = gltf.scene;
     model.scale.setScalar(BODY_SCALE);
@@ -565,6 +587,7 @@ function createCharacter(engine, player) {
     // L'Idle du pack de locomotion est animé : pas besoin de clip de
     // remplacement.
     play('Idle');
+    enregistrerPistolet();
     // Os de la main droite : le contrôleur des blasters y accroche l'arme en
     // vue troisième personne ; les clips du pack armé placent la main, l'arme
     // suit l'os. Three.js retire les deux-points des noms Mixamo à l'import
@@ -671,6 +694,9 @@ function createCharacter(engine, player) {
       // armé couvre nativement les huit directions en marche et en sprint,
       // pas besoin de mélange.
       var armee = player.arme >= 0;
+      // Préfixe des clips armés : le revolver (arme 2) joue le pack pistolet,
+      // les deux autres armes le pack fusil. Même convention de noms.
+      var prefixeArme = armee ? (player.arme === 2 ? 'Pistolet' : 'Arme') : null;
       // Accroupi : idle et marche du pack accroupi (armes équipées
       // seulement), visée comprise ; pas de sprint accroupi.
       var acc = armee && player.accroupi;
@@ -679,16 +705,18 @@ function createCharacter(engine, player) {
       if (armee) {
         if (forward === 0 && strafe === 0) {
           idleCourant = player.aimant
-            ? (acc ? 'ArmeAccroupiVisee' : 'ArmeIdleVisee')
-            : (acc ? 'ArmeAccroupi' : 'ArmeIdle');
+            ? (acc ? prefixeArme + 'AccroupiVisee' : prefixeArme + 'IdleVisee')
+            : (acc ? prefixeArme + 'Accroupi' : prefixeArme + 'Idle');
         } else {
           var dirArme;
           if (forward > 0) dirArme = strafeRel > 0 ? 'AvDroite' : strafeRel < 0 ? 'AvGauche' : 'Avant';
           else if (forward < 0) dirArme = strafeRel > 0 ? 'ArDroite' : strafeRel < 0 ? 'ArGauche' : 'Arriere';
           else dirArme = strafeRel > 0 ? 'Droite' : 'Gauche';
-          clipMarche = acc
-            ? 'ArmeAccroupiMarche' + dirArme
-            : (sprinting ? 'ArmeSprint' : 'ArmeMarche') + dirArme;
+          clipMarche = (acc ? prefixeArme + 'AccroupiMarche'
+            : (sprinting ? prefixeArme + 'Sprint' : prefixeArme + 'Marche')) + dirArme;
+          // Le pack pistolet n'a ni marche accroupie ni sprint latéral :
+          // repli sur le clip de marche armé de la même direction.
+          if (!actions[clipMarche]) clipMarche = prefixeArme + 'Marche' + dirArme;
         }
       } else if (forward === 0 && strafe !== 0) {
         // Pas latéral quand seul Q/D est pressé (le pack n'a pas de course
@@ -714,9 +742,9 @@ function createCharacter(engine, player) {
       // Phase aérienne : montée pendant l'ascension, vol pendant la chute ;
       // à mains nues, le Jump unique boucle sur toute la durée du saut.
       if (!player.auSol) {
-        play(armee ? (player.vy > 0 ? 'ArmeSautMontee' : 'ArmeSautVol') : 'Jump');
+        play(armee ? (player.vy > 0 ? prefixeArme + 'SautMontee' : prefixeArme + 'SautVol') : 'Jump');
       } else if (atterrissage > 0) {
-        play('ArmeSautChute');
+        play(prefixeArme + 'SautChute');
       } else {
         if (isMoving) {
           if (!armee && forward !== 0 && strafe !== 0) {
@@ -761,10 +789,12 @@ function createCharacter(engine, player) {
       // courant, pour limiter le glissement des pieds. Les clips de sprint
       // armé déroulent à l'allure de la course.
       var course = currentName === 'Running' ||
-        (currentName !== null && currentName.lastIndexOf('ArmeSprint', 0) === 0);
+        (currentName !== null && (currentName.lastIndexOf('ArmeSprint', 0) === 0 ||
+          currentName.lastIndexOf('PistoletSprint', 0) === 0));
       // Les clips accroupis couvrent une foulée bien plus courte : base de
       // vitesse dédiée pour limiter le glissement des pieds à petite allure.
-      var accroupi = currentName !== null && currentName.lastIndexOf('ArmeAccroupi', 0) === 0;
+      var accroupi = currentName !== null && (currentName.lastIndexOf('ArmeAccroupi', 0) === 0 ||
+        currentName.lastIndexOf('PistoletAccroupi', 0) === 0);
       var clipSpeed = course ? RUN_CLIP_SPEED : (accroupi ? CLIP_SPEED_ACCROUPI : CLIP_SPEED);
       mixer.timeScale = isMoving ? Math.min(2.2, Math.max(0.7, speed / clipSpeed)) : 1;
       mixer.update(delta);
