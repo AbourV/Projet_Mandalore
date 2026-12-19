@@ -308,8 +308,9 @@ BLASTER_SPECS.forEach(function (spec, index) {
 // Corps animé du joueur : trooper K9 skinné (rig Mixamo) posé à la place du
 // joueur, animé par les clips du pack de locomotion embarqués dans le GLB :
 // Idle au repos, Walking / Running / strafes en déplacement selon la
-// direction et l'allure. Turn180 sert au demi-tour (S) ; Jump et les clips
-// de virage sont embarqués sans déclencheur pour l'instant. En vue
+// direction et l'allure ; S joue la marche arrière (clip Arriere du pack
+// armé). Jump et les clips de virage sont embarqués sans déclencheur pour
+// l'instant. En vue
 // subjective la tête est masquée pour ne pas cacher la caméra, et le corps
 // disparaît au-delà du sprint (véhicule).
 function createCharacter(engine, player) {
@@ -334,9 +335,6 @@ function createCharacter(engine, player) {
   var currentName = null;  // clip en cours de lecture
   var moving = false;      // état de déplacement du joueur à la frame précédente
   var clipMarche = 'Walking'; // clip de locomotion courant selon la direction (avant, strafe G/D)
-  var dos = false;         // personnage tourné face à la caméra (demi-tour S)
-  var turning = false;     // Turn180 en cours (l'état dos bascule à sa fin)
-  var dosCible = false;    // état dos visé par le virage en cours
   var headMeshes = [];     // mesh du casque, masqués en vue subjective
   var prevX = null, prevZ = null;
   var idleCourant = 'Idle'; // clip d'inactivité courant (mains nues ou armé)
@@ -426,27 +424,6 @@ function createCharacter(engine, player) {
     }
     // L'Idle du pack de locomotion est animé : pas besoin de clip de
     // remplacement.
-    // Clips à lecture unique : par défaut un clipAction boucle, ce qui ferait
-    // répéter le demi-tour sans fin au lieu de laisser la place au clip
-    // suivant.
-    var ONESHOT = ['Turn180'];
-    for (var s = 0; s < ONESHOT.length; s++) {
-      if (actions[ONESHOT[s]]) {
-        actions[ONESHOT[s]].setLoop(THREE.LoopOnce);
-        actions[ONESHOT[s]].clampWhenFinished = true;
-      }
-    }
-    mixer.addEventListener('finished', function (e) {
-      // Fin du demi-tour : le corps bascule de 180° à la frame exacte où le
-      // clip s'arrête, sa rotation interne se compensant avec celle du corps
-      // — la coupe franche vers l'idle/marche est alors invisible.
-      if (e.action === actions.Turn180) {
-        dos = dosCible;
-        turning = false;
-        body.rotation.y = player.yaw + (dos ? 0 : Math.PI);
-        play(moving ? clipMarche : idleCourant, 0);
-      }
-    });
     play('Idle');
     // Os de la main droite : le contrôleur des blasters y accroche l'arme en
     // vue troisième personne ; les clips du pack armé placent la main, l'arme
@@ -531,24 +508,21 @@ function createCharacter(engine, player) {
       // personnage, le voir de l'intérieur boucherait l'écran.
       body.visible = engine.camera.thirdPerson && speed < 12;
       body.position.set(player.position.x, player.position.y - player.hauteurYeux, player.position.z);
-      // Orientation du corps : face au regard par défaut, mais retournée de
-      // 180° après un demi-tour (S) tant que le personnage reste « dos ».
-      body.rotation.y = player.yaw + (dos ? 0 : Math.PI);
+      // Orientation du corps : toujours face au regard (le personnage
+      // recule au lieu de pivoter quand on presse S).
+      body.rotation.y = player.yaw + Math.PI;
       // Casque : visible seulement en vue externe ; en vue subjective la
       // caméra est dedans et le masquerait tout l'écran.
       for (var h = 0; h < headMeshes.length; h++) {
         headMeshes[h].visible = engine.camera.thirdPerson;
       }
-      // Demi-tour : en troisième personne, S lance le virage 180° (le
-      // personnage finit face à la caméra) ; Z le fait revenir face au
-      // regard. Pendant le virage, la machine à clips est suspendue.
+      // Machine à clips : plus de virage 180°, S fait reculer le personnage.
       var forward = (player.keys['KeyW'] ? 1 : 0) - (player.keys['KeyS'] ? 1 : 0);
       var strafe = (player.keys['KeyD'] ? 1 : 0) - (player.keys['KeyA'] ? 1 : 0);
       // Clip de locomotion selon la direction : pas latéral quand seul Q/D
-      // est pressé. Personnage retourné (dos à l'avatar face caméra) : sa
-      // gauche et sa droite sont inversées par rapport à l'écran, on échange
-      // donc les clips pour que D parte toujours vers la droite à l'écran.
-      var strafeRel = dos ? -strafe : strafe;
+      // est pressé. Le corps reste face au regard, la gauche et la droite de
+      // l'écran correspondent donc toujours à celles du personnage.
+      var strafeRel = strafe;
       // Sprint partagé avec le contrôleur : Maj, sauf épuisé ou sans endurance.
       var sprinting = (player.keys['ShiftLeft'] || player.keys['ShiftRight']) &&
           !player.exhausted && player.stamina > 0;
@@ -585,22 +559,9 @@ function createCharacter(engine, player) {
         // ni latérale, on reste sur la marche ailleurs.
         clipMarche = 'Running';
       }
-      if (!turning && engine.camera.thirdPerson) {
-        if (!dos && forward < 0) {
-          turning = true;
-          dosCible = true;
-          play('Turn180', 0.1);
-        } else if (dos && forward > 0) {
-          turning = true;
-          dosCible = false;
-          play('Turn180', 0.1);
-        }
-      }
-      // Le contrôleur du joueur gèle le déplacement tant que le demi-tour
-      // tourne : le personnage pivote sur place au lieu de glisser. L'état
-      // dos lui sert d'anticipation le frame où la touche est pressée.
-      player.tourne = turning;
-      player.dos = dos;
+      // Recul à mains nues : le pack de locomotion n'a pas de clip arrière,
+      // la marche avant joue donc les pieds glissants (le pack armé, lui,
+      // couvre l'arrière nativement via ArmeMarcheArriere).
       // Détection de la marche avec hystérésis : on démarre plus vite qu'on
       // ne s'arrête, sinon une vitesse qui flirte avec le seuil fait
       // scintiller les transitions entre les clips.
@@ -612,11 +573,11 @@ function createCharacter(engine, player) {
       if (atterrissage > 0) atterrissage -= delta;
       // Phase aérienne : montée pendant l'ascension, vol pendant la chute ;
       // à mains nues, le Jump unique boucle sur toute la durée du saut.
-      if (!turning && !player.auSol) {
+      if (!player.auSol) {
         play(armee ? (player.vy > 0 ? 'ArmeSautMontee' : 'ArmeSautVol') : 'Jump');
-      } else if (!turning && atterrissage > 0) {
+      } else if (atterrissage > 0) {
         play('ArmeSautChute');
-      } else if (!turning) {
+      } else {
         if (isMoving) {
           if (!armee && forward !== 0 && strafe !== 0) {
             // Diagonale à mains nues : pas de clip dédié dans le pack, on
@@ -5032,25 +4993,17 @@ Player.prototype.update = function (delta) {
   }
   var forwardInput = (this.keys['KeyW'] ? 1 : 0) - (this.keys['KeyS'] ? 1 : 0);
   var strafeInput = (this.keys['KeyD'] ? 1 : 0) - (this.keys['KeyA'] ? 1 : 0);
-  // Demi-tour : le corps animé (mis à jour après ce contrôleur) déclenche le
-  // virage dès que S est pressé en troisième personne (ou W une fois dos à la
-  // caméra). On gèle le déplacement par anticipation dès cette frame — avec
-  // l'état courant — sinon le personnage glisse une frame avant de pivoter ;
-  // this.tourne (posé par le corps) prend le relais pendant tout le virage.
-  var bloque = this.tourne === true ||
-      (this.camera.thirdPerson && !this.dos && forwardInput < 0) ||
-      (this.camera.thirdPerson && this.dos && forwardInput > 0);
   // Sprint tant qu'il reste de l'endurance : la barre se vide pendant
   // l'effort et se recharge dès qu'on cesse de sprinter, même à l'arrêt.
   // Quand elle tombe à zéro, le joueur est épuisé : plus de sprint du tout
   // tant que la barre n'est pas revenue à 100 % (anti-scintillement).
-  var wantsSprint = !bloque && !this.accroupi && (this.keys['ShiftLeft'] || this.keys['ShiftRight']) && (forwardInput !== 0 || strafeInput !== 0);
+  var wantsSprint = !this.accroupi && (this.keys['ShiftLeft'] || this.keys['ShiftRight']) && (forwardInput !== 0 || strafeInput !== 0);
   var sprinting = wantsSprint && !this.exhausted && this.stamina > 0;
   this.stamina = Math.max(0, Math.min(1, this.stamina + (sprinting ? -delta / STAMINA_DRAIN_TIME : delta / STAMINA_REGEN_TIME)));
   if (this.stamina <= 0) this.exhausted = true;
   else if (this.exhausted && this.stamina >= 1) this.exhausted = false;
   var speed = this.accroupi ? WALK_SPEED_ACCROUPI : (sprinting ? SPRINT_SPEED : WALK_SPEED);
-  if ((forwardInput !== 0 || strafeInput !== 0) && !bloque) {
+  if ((forwardInput !== 0 || strafeInput !== 0)) {
     var sinYaw = Math.sin(this.yaw);
     var cosYaw = Math.cos(this.yaw);
     var dx = -sinYaw * forwardInput + cosYaw * strafeInput;
@@ -5082,7 +5035,7 @@ Player.prototype.update = function (delta) {
   // Saut : impulsion à l'appui d'Espace au sol, balistique simple ensuite ;
   // la retombée rattrape le joueur quand il repasse sous le niveau du sol.
   // Interdit accroupi : pas de petit bond sur place qui casserait la pose.
-  if (this.auSol && this.keys['Space'] && !bloque && !this.accroupi) {
+  if (this.auSol && this.keys['Space'] && !this.accroupi) {
     this.vy = SAUT_IMPULSION;
     this.auSol = false;
   }
@@ -5171,8 +5124,6 @@ try {
     // Corps animé du joueur : suit la position/yaw du joueur déjà mis à jour
     // cette frame — sinon son corps traîne d'une frame derrière la caméra et
     // la marche devient saccadée (comme la caméra du speeder à ses débuts).
-    // Le gel du déplacement pendant le demi-tour est anticipé par le
-    // contrôleur lui-même (voir Player.update).
     engine.updatables.push(createCharacter(engine, player));
     // Lampe frontale : projecteur chaud activé avec L. Le projecteur et sa
     // cible sont posés dans la scène et pilotés explicitement chaque frame :
