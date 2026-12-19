@@ -105,6 +105,13 @@
   <line x1="22" y1="68" x2="36" y2="57" />
   <line x1="74" y1="68" x2="60" y2="57" />
 </svg></div>
+<!-- Revolver DW : croix fine à espace central, le tir part du centre écran. -->
+<div id="reticle-revolver" class="reticle"><svg width="46" height="46" viewBox="0 0 96 96">
+  <line x1="48" y1="22" x2="48" y2="38" />
+  <line x1="48" y1="58" x2="48" y2="74" />
+  <line x1="22" y1="48" x2="38" y2="48" />
+  <line x1="58" y1="48" x2="74" y2="48" />
+</svg></div>
 <div id="minimap">
   <div id="minimap-ring"><span class="n">N</span><span class="e">E</span><span class="s">S</span><span class="w">O</span></div>
   <div id="minimap-disc"><canvas id="minimap-canvas" width="288" height="288"></canvas></div>
@@ -146,7 +153,7 @@
         <span><b>C</b> — accroupi (arme en main)</span>
         <span><b>E</b> — monter sur un speeder</span>
         <span><b>L</b> — lampe frontale</span>
-        <span><b>1 / 2</b> — blasters</span>
+        <span><b>1 / 2 / 3</b> — blasters</span>
         <span><b>B</b> — jumelles</span>
         <span><b>Clic gauche</b> — tirer</span>
         <span><b>Clic droit</b> — viser (épaule)</span>
@@ -333,6 +340,21 @@ var BLASTER_SPECS = [
     // à peine (juste de quoi sentir le départ, sans perdre la mire).
     gunKick: 0.07, kickRiseFactor: 0.45, impactSize: 0.5,
     soundFreq: 520, soundTime: 0.09
+  },
+  {
+    file: 'assets/low-poly_dan_wesson_ppc.glb', name: 'Revolver DW', key: 'Digit3',
+    reticleId: 'reticle-revolver',
+    // Revolver lourd : coup par coup lent mais précis, bolt jaune épais,
+    // fort recul de bascule (canon qui se lève au départ du coup).
+    // Modèle source très grand (~840 unités de long) : échelle minuscule
+    // pour revenir à une taille d'arme en main comparable au compact.
+    scale: 0.0006, viewPos: [0.28, -0.26, -0.3], adsZ: -0.3, adsFov: 46,
+    // Calage main droite : même pose que les deux autres armes (même main).
+    handScale: 1.2, handRot: [1.404, 0.43, -1.298], grip: [0, -0.06, 0.15],
+    fireInterval: 0.6, auto: false, spread: 0.004, kick: 0.012,
+    boltColor: 0xffc84a, boltRadius: 0.045, tracerLife: 0.12,
+    gunKick: 0.1, impactSize: 0.7,
+    soundFreq: 300, soundTime: 0.16
   }
 ];
 // Modèles normalisés (même index que BLASTER_SPECS) et surfaces rayonables :
@@ -1153,7 +1175,7 @@ var MASSIFS = [
   { x: -350, z: -520, radius: 330, height: 70, freq: 0.005, seed: 707.1 }
 ];
 
-var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — Espace : sauter — C : accroupi (arme) — E : speeder — L : lampe — 1/2 : blasters — clic droit : viser — clic molette : épaule — F5 : mire — Échap : options.';
+var HINT_LOCKED = 'Déplacement : ZQSD (ou WASD) — Maj : courir — Espace : sauter — C : accroupi (arme) — E : speeder — L : lampe — 1/2/3 : blasters — clic droit : viser — clic molette : épaule — F5 : mire — Échap : options.';
 var HINT_UNLOCKED = 'Cliquez sur la scène pour prendre le contrôle.';
 
 function showInfo(text, isError) {
