@@ -348,7 +348,8 @@ var BLASTER_SPECS = [
     // fort recul de bascule (canon qui se lève au départ du coup).
     // Modèle source très grand (~840 unités de long) : échelle minuscule
     // pour revenir à une taille d'arme en main comparable au compact.
-    scale: 0.0006, viewPos: [0.28, -0.26, -0.3], adsZ: -0.3, adsFov: 46,
+    // Le canon du GLB est le long de +X : rotation pour l'aligner sur -Z.
+    scale: 0.0006, modelRot: [0, Math.PI / 2, 0], viewPos: [0.28, -0.26, -0.3], adsZ: -0.3, adsFov: 46,
     // Calage main droite : même pose que les deux autres armes (même main).
     handScale: 1.2, handRot: [1.404, 0.43, -1.298], grip: [0, -0.06, 0.15],
     fireInterval: 0.6, auto: false, spread: 0.004, kick: 0.012,
@@ -367,6 +368,8 @@ var blasterLookScale = 1;
 // ramené à l'origine du groupe — la bouche du canon se calcule alors à
 // -longueur/2 sur l'axe du regard.
 function normalizeBlasterModel(raw, spec) {
+  // Modèle source désaxé : modelRot le réaligne (canon vers -Z) avant calage.
+  if (spec.modelRot) raw.rotation.set(spec.modelRot[0], spec.modelRot[1], spec.modelRot[2]);
   raw.scale.set(spec.scale, spec.scale, spec.scale);
   raw.updateMatrixWorld(true);
   var box = new THREE.Box3().setFromObject(raw);
