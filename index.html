@@ -346,24 +346,22 @@ var BLASTER_SPECS = [
     reticleId: 'reticle-revolver',
     // Revolver lourd : coup par coup lent mais précis, bolt jaune épais,
     // fort recul de bascule (canon qui se lève au départ du coup).
-    // Modèle source très grand (~2080 unités de long) : échelle ramenée à la
-    // taille réelle du Dan Wesson (~0,32 m), calée sur les bbox mesurées des
-    // deux autres armes. Le GLB est couché sur le flanc (canon le long de +X,
-    // haut vers -Z, poignée vers +Z) : rotation ZYX qui amène le canon vers
-    // -Z, le haut vers +Y et la poignée vers le bas.
-    scale: 0.000155, modelRot: [0, Math.PI / 2, Math.PI / 2], modelRotOrder: 'ZYX',
-    // Vue hanche : la poignée mesurée ([0, -0.06, 0.05] une fois normalisée)
-    // vient se loger au point d'ancrage main des autres armes, l'arrière du
-    // récepteur restant devant le plan proche (0,1 m) de la caméra.
+    // Le GLB d'origine est riggé : sa géométrie est figée dans sa pose de
+    // repos avant normalisation, pour éviter toute deformation quand l'arme
+    // change de parent entre la caméra et la main. Le yaw seul aligne le canon
+    // sur -Z et conserve le haut de l'arme vers +Y.
+    bakeSkinned: true,
+    scale: 0.00068, modelRot: [0, Math.PI / 2, 0], modelRotOrder: 'ZYX',
+    // Vue hanche : le modèle statique est centré sur sa boîte englobante et
+    // reste devant le plan proche (0,1 m) de la caméra.
     viewPos: [0.28, -0.26, -0.28], adsZ: -0.37, adsFov: 46,
     // Mire : pas de matériau « voyant » sur ce modèle, la ligne de tir passe
     // par le haut du pontet ; trim pour poser le guidon au centre écran.
     adsYTrim: -0.012,
-    // Calage main droite : mesuré sur le cycle PistoletIdle du pack pistolet
-    // (canon -Z aligné sur la direction poignet -> index, haut de l'arme vers
-    // le +Y monde ; moyenne sur 30 échantillons, écart max 0,9°).
-    // Grip = point de poignée mesuré sur le modèle redressé (échelle 0,000155).
-    handScale: 1.2, handRot: [1.5708, 0, -1.4482], grip: [0, -0.06, 0.05],
+    // Calage main droite : compensation de la normalisation pour conserver la
+    // pose troisième personne déjà calée sur le pack pistolet.
+    handScale: 0.273529412, handRot: [1.5708, 0, 0.122596291],
+    grip: [-0.263225821, 0, 0.219354822],
     fireInterval: 0.6, auto: false, spread: 0.004, kick: 0.012,
     boltColor: 0xffc84a, boltRadius: 0.045, tracerLife: 0.12,
     gunKick: 0.1, impactSize: 0.7,
@@ -376,10 +374,47 @@ var blasterTemplates = [];
 var blasterHitTargets = [];
 // Échelle de sensibilité souris : réduite pendant la visée épaule (clic droit).
 var blasterLookScale = 1;
+// Fige les vertices d'un modèle skinné dans sa pose actuelle. Les meshes
+// deviennent alors de simples meshes statiques : leur rendu ne dépend plus
+// des os lorsqu'on les rattache à la caméra ou à la main du personnage.
+function bakeSkinnedModel(raw) {
+  raw.updateMatrixWorld(true);
+  var root = new THREE.Group();
+  var v = new THREE.Vector3();
+  raw.traverse(function (node) {
+    if (!node.isMesh || !node.geometry || !node.geometry.attributes.position) return;
+    var oldGeometry = node.geometry;
+    var pos = oldGeometry.attributes.position;
+    var baked = new Float32Array(pos.count * 3);
+    for (var i = 0; i < pos.count; i++) {
+      if (node.isSkinnedMesh) node.boneTransform(i, v);
+      else v.fromBufferAttribute(pos, i);
+      v.applyMatrix4(node.matrixWorld);
+      baked[i * 3] = v.x;
+      baked[i * 3 + 1] = v.y;
+      baked[i * 3 + 2] = v.z;
+    }
+    var geometry = oldGeometry.clone();
+    geometry.setAttribute('position', new THREE.BufferAttribute(baked, 3));
+    geometry.deleteAttribute('skinIndex');
+    geometry.deleteAttribute('skinWeight');
+    geometry.computeVertexNormals();
+    // Les bounding boxes copiées avec le geometry sont celles de l'ancien
+    // modèle : il faut les recalculer sur les vertices figés.
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+    var mesh = new THREE.Mesh(geometry, node.material);
+    mesh.name = node.name;
+    mesh.visible = node.visible;
+    root.add(mesh);
+  });
+  return root;
+}
 // Normalise un GLB d'arme : échelle de jeu puis centre de la boîte englobante
 // ramené à l'origine du groupe — la bouche du canon se calcule alors à
 // -longueur/2 sur l'axe du regard.
 function normalizeBlasterModel(raw, spec) {
+  if (spec.bakeSkinned) raw = bakeSkinnedModel(raw);
   // Modèle source désaxé : modelRot (avec son ordre d'Euler optionnel) le
   // réaligne canon vers -Z et haut vers +Y avant calage et mesure.
   if (spec.modelRot) {
@@ -560,11 +595,74 @@ function createCharacter(engine, player) {
   // dès le chargement.
   var loader = new THREE.GLTFLoader();
   var clipsPistolet = null; // animations du pack pistolet en attente du mixer
+  var pistoletCorrige = false; // les pistes sont corrigées une seule fois
+  // Les clips du pack pistolet ont une torsion de buste baked dans leurs
+  // données : la tête reste tournée alors que le bassin regarde l'avant.
+  // On mesure ce yaw sur chaque clip et on le compense rigidement sur la
+  // hanche, sans toucher à la translation ni aux animations du pack fusil.
+  function corrigerPistolet() {
+    var hips = null, head = null;
+    model.traverse(function (o) {
+      if (o.isBone && /Hips$/.test(o.name)) hips = o;
+      if (o.isBone && /Head$/.test(o.name)) head = o;
+    });
+    if (!hips || !head) return;
+    var armatureRot = hips.parent.quaternion.clone();
+    var tmp = new THREE.AnimationMixer(model);
+    var qModel = new THREE.Quaternion();
+    var qHead = new THREE.Quaternion();
+    var forward = new THREE.Vector3();
+    clipsPistolet.forEach(function (clip) {
+      if (clip.name.indexOf('Pistolet') !== 0) return;
+      // Échantillonnage déterministe du regard de la tête dans le modèle.
+      var act = tmp.clipAction(clip);
+      act.play();
+      var yaws = [];
+      var samples = 8;
+      for (var i = 0; i < samples; i++) {
+        tmp.setTime(clip.duration * (i + 0.5) / samples);
+        model.updateMatrixWorld(true);
+        model.getWorldQuaternion(qModel).invert();
+        head.getWorldQuaternion(qHead);
+        qModel.multiply(qHead);
+        forward.set(0, 0, 1).applyQuaternion(qModel);
+        yaws.push(Math.atan2(forward.x, forward.z));
+      }
+      act.stop();
+      var sum = 0;
+      for (var j = 0; j < yaws.length; j++) sum += yaws[j];
+      var delta = -sum / samples;
+      // La rotation monde est convertie dans le repère local de la hanche.
+      var fix = armatureRot.clone().invert()
+        .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), delta))
+        .multiply(armatureRot);
+      var track = null;
+      for (var t = 0; t < clip.tracks.length; t++) {
+        if (clip.tracks[t].name === 'mixamorigHips.quaternion') {
+          track = clip.tracks[t];
+          break;
+        }
+      }
+      if (!track) return;
+      var q = new THREE.Quaternion();
+      for (var k = 0; k < track.values.length; k += 4) {
+        q.fromArray(track.values, k).premultiply(fix).toArray(track.values, k);
+      }
+    });
+    // Le mixeur temporaire ne doit pas laisser de pose ou de liaison active.
+    tmp.stopAllAction();
+    tmp.uncacheRoot(model);
+    mixer.update(0);
+  }
   // Enregistre les clips pistolet sur le mixer du corps : le GLB pistolet ne
   // contient que le squelette et les animations, les pistes se lient par nom
   // d'os (mixamorig*) au modèle k9_pack, même rig Mixamo que le pack fusil.
   function enregistrerPistolet() {
     if (!mixer || !clipsPistolet) return;
+    if (!pistoletCorrige) {
+      corrigerPistolet();
+      pistoletCorrige = true;
+    }
     for (var i = 0; i < clipsPistolet.length; i++) {
       actions[clipsPistolet[i].name] = mixer.clipAction(clipsPistolet[i]);
     }
